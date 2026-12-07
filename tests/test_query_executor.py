@@ -10,6 +10,7 @@ from nexusx.decorator import mutation, query
 from nexusx.execution.query_executor import QueryExecutor
 from nexusx.loader.pagination import KeyedPaginatedPackage
 from nexusx.loader.registry import ErManager
+from nexusx.loader.scope import ResolveScope
 from nexusx.query_parser import FieldSelection, QueryParser
 from nexusx.response_builder import get_relationship_names
 from nexusx.utils.type_utils import get_fk_fields
@@ -73,7 +74,7 @@ class TestResolveResultFederationBranching:
         executor = _make_executor()
         calls: list = []
 
-        async def fake_bfs(nodes, entity, sel):
+        async def fake_bfs(nodes, entity, sel, scope=None):
             calls.append(list(nodes))
 
         monkeypatch.setattr(executor, "_dispatch_entity_fields", fake_bfs)
@@ -101,7 +102,7 @@ class TestResolveResultFederationBranching:
         executor = _make_executor()
         calls: list = []
 
-        async def fake_bfs(nodes, entity, sel):
+        async def fake_bfs(nodes, entity, sel, scope=None):
             calls.append(list(nodes))
 
         monkeypatch.setattr(executor, "_dispatch_entity_fields", fake_bfs)
@@ -589,9 +590,13 @@ class TestQueryExecutorSplitMode:
         gql = "{ FixtureTask { get_all { owner { id name } } get_all_alt { owner { id email } } } }"
         document, parsed = _parse(gql)
 
+        # Loader instances are request-scoped (issue #164): pass a scope so the
+        # test can inspect the instances this request used.
+        scope = ResolveScope(registry, split_by_type=True)
         result = await executor.execute_query(
             document, None, None, parsed, query_methods, {},
             [FixtureTask, FixtureUser, FixtureSprint],
+            scope=scope,
         )
 
         # Verify results are correct for both methods in the group
@@ -602,20 +607,19 @@ class TestQueryExecutorSplitMode:
             assert task["owner"] is not None
             assert "email" in task["owner"]
 
-        # Verify registry has 2 separate loader instances for owner M2O
+        # The request scope holds 2 separate loader instances for owner M2O
         rel_info = registry.get_relationship(FixtureTask, "owner")
         loader_cls = rel_info.loader
-        inner = registry._loader_instances[loader_cls]
-        assert isinstance(inner, dict)  # split mode: nested dict
+        inner = {k: v for k, v in scope.instances().items() if k[0] is loader_cls}
         assert len(inner) == 2
 
-        # Cache key is (type_key, params_key); params_key is None here.
-        type_keys = {k[0] for k in inner}
+        # Identity is (class, type_key, params_key, selection_key); params None.
+        type_keys = {k[1] for k in inner}
         assert frozenset({"id", "name"}) in type_keys
         assert frozenset({"id", "email"}) in type_keys
 
         # Each loader has its own _query_meta matching its type_key
-        for (tk, _params), loader in inner.items():
+        for (_cls, tk, _params, _sel), loader in inner.items():
             meta_fields = set(loader._query_meta["fields"])
             assert meta_fields == tk
 
@@ -655,8 +659,8 @@ class TestQueryExecutorSplitMode:
 
     @pytest.mark.usefixtures("test_db")
     async def test_default_mode_single_loader_with_merged_fields(self):
-        """Default mode uses a single shared loader instance whose _query_meta
-        fields reflect the queried selection."""
+        """Default mode uses a single loader instance per class within the request
+        whose _query_meta fields reflect the queried selection."""
         session_factory = get_test_session_factory()
         registry = ErManager(
             entities=[FixtureUser, FixtureSprint, FixtureTask],
@@ -675,18 +679,20 @@ class TestQueryExecutorSplitMode:
         query_methods = {"FixtureTask": {"get_all": (FixtureTask, method)}}
         document, parsed = _parse("{ FixtureTask { get_all { owner { id name } } } }")
 
+        scope = ResolveScope(registry)
         await executor.execute_query(
             document,
             None, None, parsed, query_methods, {},
             [FixtureTask, FixtureUser, FixtureSprint],
+            scope=scope,
         )
 
-        # Default mode: flat cache, single instance per loader_cls
+        # Default mode: one instance per loader_cls within the request
         rel_info = registry.get_relationship(FixtureTask, "owner")
         loader_cls = rel_info.loader
-        instance = registry._loader_instances[loader_cls]
-        assert not isinstance(instance, dict)
-        meta_fields = set(instance._query_meta["fields"])
+        instances = [v for k, v in scope.instances().items() if k[0] is loader_cls]
+        assert len(instances) == 1
+        meta_fields = set(instances[0]._query_meta["fields"])
         assert meta_fields == {"id", "name"}
 
 

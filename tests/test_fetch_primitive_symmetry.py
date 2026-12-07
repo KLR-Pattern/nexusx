@@ -82,14 +82,14 @@ def test_fetch_remote_subtree_called_only_in_resolver():
     )
 
 
-def test_set_dto_page_params_called_only_in_prepare_dto_loader():
-    """(c) set_dto_page_params's only caller is prepare_dto_loader (specs/018 US4).
-
-    γ page-params side-channel collapsed into one primitive; the Resolver no
-    longer imports/calls set_dto_page_params directly.
+def test_set_dto_page_params_has_no_production_caller():
+    """(c) γ page params travel as construction state through ResolveScope
+    (issue #164): prepare_dto_loader attaches them when the scope creates the
+    instance, so the side-channel helper is kept for direct callers only and
+    nothing under src/ calls it.
     """
     callers = _callers("set_dto_page_params")
-    assert callers == {"remote_loader.py"}, (
-        f"set_dto_page_params must be called only from remote_loader.py "
-        f"(prepare_dto_loader), got {callers}"
+    assert callers == set(), (
+        f"set_dto_page_params is a compatibility helper with no production "
+        f"caller; got {callers}"
     )

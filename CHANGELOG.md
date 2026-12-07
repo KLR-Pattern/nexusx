@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased] — issue #164 (request-scoped loader instances)
+
+### Fixed
+- Paged relationship loaders are no longer shared between callers with different page args. `Resolver._load_entity_field_paginated` fetched the page loader from `ErManager` with `type_key` only, so two loads of the same relationship with different `limit`/`offset` that reached the same aiodataloader tick (two paths at one BFS level of a single query, or two concurrent requests on one handler) were merged into one batch and one caller silently received the other's window. Reproduced deterministically by `tests/test_page_loader_batch_isolation.py` (single request 3/3; concurrent requests pinned with a barrier inside `get_all`).
+
+### Changed (internal)
+- **Loader instances are request-scoped state and now live in a `ResolveScope`** (`nexusx.loader.scope`) instead of the process-level `ErManager._loader_instances`. `Resolver` owns one (reset per `resolve()`); `QueryExecutor.execute_query` creates one per call (or takes `scope=` to share across calls of one logical request). The scope asks the registry for relationship metadata and loader **classes** only; an instance's identity is `(loader class, type_key, page params, selection structure)`, so two page windows or two remote sub-trees can never share a batch queue by construction.
+- Request paths no longer call `ErManager.clear_cache()` / `get_loader()` and no longer attach per-call state through the `set_query_meta` / `set_remote_selection` / `set_remote_page_params` / `set_dto_page_params` side-channels — `_query_meta`, `_remote_selection`, `_remote_page_params`, `_dto_page_params` are attached when the scope creates the instance. `ErManager.split_mode` is the public spelling of `_split_mode`; `find_relationship_by_name()` (ErManager + ComposedErManager + `LoaderRegistry`) is the class-level counterpart of `get_loader_by_name()`.
+- `fetch_remote_subtree(scope=…)` / `prepare_dto_loader(scope=…)` take the request scope; the `registry=` form still works for direct callers (a single-use scope is created per call).
+- Defence in depth: both local page loaders (`create_page_one_to_many_loader`, `create_page_many_to_many_loader`) raise `ValueError` on a batch that mixes page args / order / direction instead of applying the first command's window.
+- `ErManager.get_loader` / `get_loader_by_name` / `get_loader_for_entity` / `clear_cache` (and the `ComposedErManager` counterparts) remain as a process-scoped **compatibility** cache for callers that fetch instances from the registry directly; no production path uses them.
+
 ## [Unreleased] — issue #160 M1 (suggested minor; spec 026)
 
 ### Changed (internal, behaviour-preserving)

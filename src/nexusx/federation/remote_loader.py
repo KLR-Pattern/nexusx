@@ -6,9 +6,13 @@ service resolves its own composed subgraph with its own executor and returns
 shaped data; the mounter only stitches at service boundaries (no per-level
 flat fetching → no network-level N+1).
 
-The FieldSelection for the relationship is injected onto the loader instance
-by the executor (``set_remote_selection``) before ``load_many`` — same
-side-channel pattern as ``loader._query_meta``.
+The FieldSelection and merged page params for a load are attached to the
+loader instance when the request's ``ResolveScope`` creates it
+(``ResolveScope.remote``) — the instance's identity includes the selection
+structure and the page params, so two different sub-trees or windows never
+share a batch queue (issue #164). The ``set_remote_selection`` /
+``set_remote_page_params`` / ``set_dto_page_params`` helpers remain for callers
+that build loader instances themselves.
 """
 
 from __future__ import annotations
@@ -43,18 +47,23 @@ class RemoteQueryError(RuntimeError):
 
 
 def set_remote_selection(loader: Any, selection: Any) -> None:
-    """Stash the current FieldSelection onto a loader (side-channel)."""
+    """Stash a FieldSelection onto a loader instance (side-channel).
+
+    Compatibility helper for callers that create loader instances themselves;
+    request paths attach the selection at construction through
+    ``ResolveScope.remote``.
+    """
     loader._remote_selection = selection
 
 
 def set_remote_page_params(loader: Any, params: Any) -> None:
     """Set per-call page params on a β entity RemoteLoader (side-channel).
 
-    Mirrors ``set_dto_page_params`` (γ): the Resolver sets this from the
-    executor's merged ``Paged`` before ``load_many``, and the paginated
-    loader's ``batch_load_fn`` reads it (``_remote_page_params``) to override
-    the raw selection.arguments. Pair with the per-selection loader split
-    (``force_split``) so distinct params get distinct instances/batches.
+    Compatibility helper for callers that create loader instances themselves.
+    Request paths attach the merged ``Paged`` at construction through
+    ``ResolveScope.remote`` (``_remote_page_params``), where the page params are
+    also part of the instance identity — distinct params get distinct
+    instances/batches by construction.
     """
     loader._remote_page_params = params
 
@@ -112,7 +121,8 @@ def paged_wire_params(p: Any) -> dict[str, Any]:
 
 async def fetch_remote_subtree(
     *,
-    registry: Any,
+    scope: Any = None,
+    registry: Any = None,
     rel_info: Any,
     parents: list[Any],
     selection: Any,
@@ -135,7 +145,11 @@ async def fetch_remote_subtree(
     ``prepare_dto_loader`` (one JSON POST to the member's ``/nexusx/dto-batch``).
 
     Args:
-        registry: the ErManager (provides ``get_loader`` + ``get_relationships``).
+        scope: the request's ``ResolveScope`` — owns the loader instances.
+            Production callers always pass it.
+        registry: compatibility for direct callers that have no scope: a
+            single-use ``ResolveScope`` is created over it (one instance per
+            call, no batching across calls).
         rel_info: the RelationshipInfo for the (non-coalesced) service-boundary
             relationship. Its ``fk_field``/``target_entity`` drive the fetch.
         parents: the source instances whose ``fk_field`` values key the fetch.
@@ -148,9 +162,18 @@ async def fetch_remote_subtree(
     """
     from nexusx.loader.query_meta import generate_type_key_from_selection
 
+    if scope is None:
+        # Direct caller without a scope: one single-use scope per call.
+        from nexusx.loader.scope import ResolveScope
+
+        scope = ResolveScope(registry)
+    registry = scope.catalogue
+
     # type_key from the selection so distinct selections get distinct loader
-    # instances; force_split isolates _remote_selection per selection (prevents
-    # races when two concurrent groups query the same remote rel differently).
+    # instances; the scope keys the instance by (type_key, page params,
+    # selection structure), which isolates _remote_selection per sub-tree
+    # (prevents races when two concurrent groups query the same remote rel
+    # differently).
     loader_cls = rel_info.page_loader if paged else rel_info.loader
     target_rels = registry.get_relationships(rel_info.target_entity)
     fk_lookup = {name: info.fk_field for name, info in target_rels.items()}
@@ -177,27 +200,28 @@ async def fetch_remote_subtree(
     # so federation limits (e.g. limit=100000 vs a declared max of 100) were
     # forwarded to the member unclamped.
     page_params = page_params.clamp(getattr(rel_info, "max_page_size", None))
-    loader = registry.get_loader(
+    # The scope attaches the selection and the merged Paged (executor's
+    # paged_provider, or the dispatch-layer fallback above) when it creates the
+    # instance; batch_load_fn reads those instead of raw
+    # selection.arguments (specs/021 GAP A). Different params or sub-trees →
+    # different instances → different batches.
+    loader = scope.remote(
         loader_cls,
+        selection=selection,
+        page_params=page_params,
         type_key=type_key,
-        force_split=True,
-        params_key=page_params.params_key(),
     )
-    set_remote_selection(loader, selection)
-    # Merged Paged from the executor's paged_provider (the paged
-    # path) or the dispatch-layer fallback above — batch_load_fn reads this
-    # instead of raw selection.arguments (specs/021 GAP A).
-    set_remote_page_params(loader, page_params)
     fk_values = [getattr(p, rel_info.fk_field) for p in parents]
     return cast("list[Any]", await loader.load_many(fk_values))
 
 
 def prepare_dto_loader(
     *,
-    registry: Any,
     dto_loader_cls: Any,
     params_key: tuple | None = None,
     page_params: Any = None,
+    scope: Any = None,
+    registry: Any = None,
 ) -> Any:
     """Prepare the γ DTO-federation loader (Core API / UseCase mode).
 
@@ -208,28 +232,31 @@ def prepare_dto_loader(
     WITHOUT loading — the actual load is driven later by the Resolver
     traversal (a ``resolve_`` method's per-node load, or ``_batch_auto_load``'s
     batch). The name ``prepare_dto_loader`` (not ``fetch_dto_subtree``) reflects
-    that asymmetry. Encapsulates the γ-specific "per-params loader + page-params
-    side-channel" prep so ``set_dto_page_params`` has a single caller
+    that asymmetry. Encapsulates the γ-specific per-params loader prep
     (specs/018 US4 / T022-T024).
 
     Args:
-        registry: the ErManager (provides ``get_loader``).
         dto_loader_cls: the γ DTO RemoteLoader class (from
             ``create_dto_remote_loader``), resolved upstream via
             ``ErManager.get_dto_loader``.
-        params_key: per-params split key (different page params → different
-            instance → different batch), mirrors ``registry.get_loader``.
-        page_params: a ``Paged`` (or None). When set, side-channeled onto the
-            loader via ``set_dto_page_params`` to override the create-time
+        params_key: per-params identity (different page params → different
+            instance → different batch).
+        page_params: a ``Paged`` (or None). Attached to the instance when the
+            scope creates it (``_dto_page_params``), overriding the create-time
             closure; None ⇒ member full-fetches (back-compat).
+        scope: the request's ``ResolveScope`` (production callers).
+        registry: compatibility for direct callers — a single-use scope is
+            created over it.
 
     Returns:
         A prepared DataLoader instance; the caller loads from it.
     """
-    loader = registry.get_loader(dto_loader_cls, params_key=params_key)
-    if page_params is not None:
-        set_dto_page_params(loader, page_params)
-    return loader
+    if scope is None:
+        from nexusx.loader.scope import ResolveScope
+
+        scope = ResolveScope(registry)
+    state = {"_dto_page_params": page_params} if page_params is not None else None
+    return scope.by_class(dto_loader_cls, params_key=params_key, state=state)
 
 
 def _render_value(v: Any) -> str:
@@ -571,11 +598,9 @@ def create_remote_loader(
 def set_dto_page_params(loader: Any, params: Any) -> None:
     """Set per-call page params on a DTO RemoteLoader instance (side-channel).
 
-    Mirrors ``set_remote_selection``: the Resolver sets this from context
-    before ``load_many``, and ``batch_load_fn`` reads it (``_dto_page_params``)
-    to override the create-time closure. Pair with per-params split
-    (registry.get_loader ``params_key``) so different params get different
-    instances/batches.
+    Compatibility helper for callers that create loader instances themselves.
+    Request paths attach the params at construction through
+    ``ResolveScope.by_class(state=...)`` / ``prepare_dto_loader``.
     """
     loader._dto_page_params = params
 
