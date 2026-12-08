@@ -14,6 +14,7 @@ from nexusx.annotation_utils import unwrap_func
 from nexusx.execution.argument_builder import ArgumentBuilder
 from nexusx.loader.pagination import KeyedPaginatedPackage, PaginatedPackage
 from nexusx.loader.registry import RemoteCoalescedRelationship, page_capability_of
+from nexusx.loader.scope import ResolveScope
 from nexusx.query_parser import (
     FieldSelection,
     ParsedOperation,
@@ -133,6 +134,7 @@ class QueryExecutor:
         entities: list[type[SQLModel]],
         *,
         parsed_operations: list[ParsedOperation] | None = None,
+        scope: ResolveScope | None = None,
     ) -> dict[str, Any]:
         """Execute a GraphQL query or mutation.
 
@@ -151,6 +153,11 @@ class QueryExecutor:
         projections. The legacy path (``parsed_selections`` only, no
         ``parsed_operations``) keeps executing every definition for
         backward compatibility with direct callers.
+
+        ``scope`` is the request's loader-instance table. One is created per
+        call (loader instances are request-scoped state — issue #164); pass
+        your own to share instances across several execute calls that belong
+        to one logical request.
         """
         data: dict[str, Any] = {}
         errors: list[dict[str, Any]] = []
@@ -161,8 +168,16 @@ class QueryExecutor:
         # serial mutation semantics. Queries are unaffected.
         mutation_aborted = False
 
-        # Clear caches for this request
-        self._registry.clear_cache()
+        # Per-request state. Loader instances live in a request-scoped
+        # ResolveScope (issue #164): created here, dies with this call, never
+        # shared with a concurrent request on the same handler. The registry
+        # (ErManager) is consulted for metadata and loader classes only — the
+        # old ``registry.clear_cache()`` here cleared a process-wide cache from
+        # inside request handling.
+        if scope is None:
+            scope = ResolveScope(
+                self._registry, split_by_type=getattr(self._registry, "split_mode", False),
+            )
         self._results.clear()
 
         if parsed_operations is not None:
@@ -247,6 +262,7 @@ class QueryExecutor:
                     errors,
                     fail_stop=(op_type == "mutation"),
                     prior_aborted=mutation_aborted,
+                    scope=scope,
                 )
                 data[group_key] = entity_data
                 mutation_aborted = mutation_aborted or aborted
@@ -271,6 +287,7 @@ class QueryExecutor:
         *,
         fail_stop: bool = False,
         prior_aborted: bool = False,
+        scope: ResolveScope | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Execute every method field selected inside one entity group.
 
@@ -396,7 +413,7 @@ class QueryExecutor:
                 if field_sel and result is not None:
                     await self._resolve_result(
                         result, entity, field_sel,
-                        is_pagination_root=is_pagination_root,
+                        is_pagination_root=is_pagination_root, scope=scope,
                     )
 
                 # Serialize
@@ -714,6 +731,7 @@ class QueryExecutor:
         field_sel: FieldSelection,
         *,
         is_pagination_root: bool = False,
+        scope: ResolveScope | None = None,
     ) -> None:
         """Resolve relationships for a query result (single or list).
 
@@ -748,19 +766,20 @@ class QueryExecutor:
                     for pkg in result:
                         all_items.extend(pkg.items)
                     if all_items:
-                        await self._dispatch_entity_fields(all_items, entity, items_sel)
+                        await self._dispatch_entity_fields(all_items, entity, items_sel, scope)
             return
 
         if isinstance(result, list):
-            await self._dispatch_entity_fields(result, entity, field_sel)
+            await self._dispatch_entity_fields(result, entity, field_sel, scope)
         else:
-            await self._dispatch_entity_fields([result], entity, field_sel)
+            await self._dispatch_entity_fields([result], entity, field_sel, scope)
 
     async def _dispatch_entity_fields(
         self,
         parents: list,
         entity: type[SQLModel],
         field_sel: FieldSelection,
+        scope: ResolveScope | None = None,
     ) -> None:
         """Delegate BFS relationship resolution to the Resolver (specs/018 US3).
 
@@ -776,12 +795,17 @@ class QueryExecutor:
         # Paged merge) so the Resolver stays gql-agnostic. Local pagination is
         # declared (order_by) — there is no global toggle (2026-11 contract).
         paged_provider = self._make_paged_provider()
+        if scope is None:
+            scope = ResolveScope(
+                self._registry, split_by_type=getattr(self._registry, "split_mode", False),
+            )
         await resolver._bfs_dispatch_entity_fields(
             parents,
             entity,
             field_sel,
             store=self._store,
             paged_provider=paged_provider,
+            scope=scope,
         )
 
     def _make_paged_provider(self) -> Any:

@@ -61,6 +61,7 @@ from nexusx.loader.registry import (
     RemotePagedRelationship,
     RemotePlainRelationship,
 )
+from nexusx.loader.scope import ResolveScope
 from nexusx.query_parser import FieldSelection
 
 T = TypeVar("T", bound=BaseModel | list[BaseModel] | tuple[BaseModel, ...])
@@ -151,7 +152,7 @@ def _make_page_load_commands(
 
 
 async def _dispatch_beta_remote(
-    registry: Any, rel_info: Any, parents: list, selection: Any,
+    scope: ResolveScope, registry: Any, rel_info: Any, parents: list, selection: Any,
     *, paged: bool = False, page_params: Any = None,
 ) -> list:
     """Fetch a β entity federation sub-tree (specs/021 path-merge helper).
@@ -160,12 +161,13 @@ async def _dispatch_beta_remote(
     REMOTE_PLAIN), ``_load_entity_field_paginated`` (REMOTE_PAGED under
     the paged path) and UseCase ``_batch_auto_load``. ``paged=True`` routes
     to the member's ``page_by_<key>_in`` root; ``paged=False`` to
-    ``by_<key>_in``. ``page_params`` (merged Paged) is side-channelled onto the
-    loader when the caller already merged gql args (specs/021 GAP A).
+    ``by_<key>_in``. ``page_params`` (merged Paged) and the selection are
+    attached to the loader instance by ``scope`` when it creates it (specs/021
+    GAP A); the instance identity includes both (issue #164).
     """
     from nexusx.federation.remote_loader import fetch_remote_subtree
     return await fetch_remote_subtree(
-        registry=registry, rel_info=rel_info, parents=parents,
+        scope=scope, rel_info=rel_info, parents=parents,
         selection=selection, paged=paged, page_params=page_params,
     )
 
@@ -536,17 +538,24 @@ class Resolver:
         # before any node can be GC'd. Do NOT use this map outside the
         # Phase A → Phase B window.
         self._node_collectors: dict[int, dict[str, ICollector]] = {}
-        # Loader instance cache for Depends-based loaders (Resolver-created).
+        # Request scope — this Resolver's own loader-instance table (issue #164 /
+        # 7.1 review A1). A loader instance is per-traversal state (one batch
+        # queue, one per-key cache, attached ``_query_meta``), so it lives here,
+        # not in the ErManager; ``resolve()`` resets it at the start of each call.
+        self._scope = ResolveScope(loader_registry)
+        # Loader instance cache for ``Loader(fn)`` (a DataLoader wrapping a plain
+        # async function, keyed by the function). Class-based loaders live in
+        # the scope.
         self._loader_cache: dict[Any, DataLoader] = {}
         # Caller-supplied loader instances (from ``loader_instances``). Stored
         # by reference, validated at construction, NOT cleared between
-        # ``resolve()`` calls — caller owns the lifecycle. Consulted by
-        # ``_get_or_create_loader`` before the Resolver-created cache.
+        # ``resolve()`` calls — caller owns the lifecycle. Adopted into the
+        # scope, so they win over scope-created instances of the same class.
+        self._loader_instances: dict[type[DataLoader], DataLoader] = {}
         if loader_instances:
             self._validate_loader_instances(loader_instances)
-            self._loader_instances: dict[type[DataLoader], DataLoader] = loader_instances
-        else:
-            self._loader_instances = {}
+            self._loader_instances = loader_instances
+            self._scope.adopt(loader_instances)
         # Auto-load plan cache: DTO class → auto-load specs (per Resolver,
         # avoids id(registry) reuse issues across ErManager lifetimes)
         self._auto_load_cache: dict[type, list] = {}
@@ -616,12 +625,15 @@ class Resolver:
         node: Any,
         loader_name: str,
         type_key: frozenset[str] | None = None,
+        query_meta: Any = None,
+        overwrite_meta: bool = False,
     ) -> DataLoader | None:
-        """Get a DataLoader by name from the registry.
+        """Get a DataLoader instance for ``loader_name`` from the request scope.
 
         DefineSubset DTOs resolve loaders within their source entity first,
         avoiding collisions when multiple entities share the same relationship
-        name.
+        name. Instances come from this Resolver's ``ResolveScope``; the
+        registry is consulted for metadata and loader classes only.
         """
         if self._registry is None:
             return None
@@ -637,31 +649,35 @@ class Resolver:
                 # γ remote: Paged default (field) is fixed — caller context no
                 # longer overrides it (pagination params are declarative; runtime
                 # input belongs on the UseCase method signature, not Resolver
-                # context). per-params split + side-channel into POST body.
+                # context). Per-params instance identity; the params ride the
+                # POST body (attached when the scope creates the instance).
                 paged_default = getattr(type(node), "__paged_fields__", {}).get(loader_name)
-                merged = paged_default
-                # γ DTO loader-prep primitive (specs/018 US4 / T023): consolidate
-                # the per-params loader + page-params side-channel into one place
-                # so ``set_dto_page_params`` has a single caller (prepare_dto_loader).
                 from nexusx.federation.remote_loader import prepare_dto_loader
 
                 return prepare_dto_loader(
-                    registry=self._registry,
+                    scope=self._scope,
                     dto_loader_cls=dto_loader_cls,
-                    params_key=merged.params_key() if merged else None,
-                    page_params=merged,
+                    params_key=paged_default.params_key() if paged_default else None,
+                    page_params=paged_default,
                 )
 
-        source_entity = None
+        rel_info = None
         if isinstance(node, BaseModel):
             source_entity = self._resolve_source(type(node))
-        if source_entity is not None:
-            loader = self._registry.get_loader_for_entity(
-                source_entity, loader_name, type_key=type_key,
-            )
-            if loader is not None:
-                return loader
-        return self._registry.get_loader_by_name(loader_name, type_key=type_key)
+            if source_entity is not None:
+                rel_info = self._registry.get_relationship(source_entity, loader_name)
+        if rel_info is None:
+            # Fall back to the name index across all entities (same-name
+            # relationships on several entities raise, as before).
+            found = self._registry.find_relationship_by_name(loader_name)
+            if found is not None:
+                _, rel_info = found
+        if rel_info is None:
+            return None
+        return self._scope.plain(
+            rel_info, type_key=type_key, query_meta=query_meta,
+            overwrite_meta=overwrite_meta,
+        )
 
     def _resolve_dep(self, node: Any, dep: Depends) -> DataLoader | None:
         """Resolve a Depends wrapper to a DataLoader instance."""
@@ -684,20 +700,15 @@ class Resolver:
     def _get_or_create_loader(
         self, loader_cls: type[DataLoader], params_key: tuple | None = None,
     ) -> DataLoader:
-        """Get or create a DataLoader instance by class.
+        """Get or create a DataLoader instance by class, in the request scope.
 
-        Caller-supplied instances (from ``loader_instances``) win over
-        Resolver-created cached instances.
+        Caller-supplied instances (adopted into the scope from
+        ``loader_instances``) win over scope-created ones.
 
-        ``params_key`` opts into per-params split (different page params →
-        different instance → different batch), mirroring registry.get_loader.
+        ``params_key`` opts into per-params identity (different page params →
+        different instance → different batch).
         """
-        if loader_cls in self._loader_instances:
-            return self._loader_instances[loader_cls]
-        cache_key: tuple = (loader_cls, params_key)
-        if cache_key not in self._loader_cache:
-            self._loader_cache[cache_key] = loader_cls()
-        return self._loader_cache[cache_key]
+        return self._scope.by_class(loader_cls, params_key=params_key)
 
     def _get_or_create_fn_loader(self, fn: Callable) -> DataLoader:
         """Get or create a cached DataLoader wrapping an async batch function."""
@@ -1616,7 +1627,6 @@ class Resolver:
         from nexusx.loader.query_meta import (
             generate_query_meta_from_dto,
             generate_type_key_from_dto,
-            set_query_meta,
         )
 
         auto_loaded: set[tuple[int, str]] = set()
@@ -1680,7 +1690,7 @@ class Resolver:
                     target_cls=first_rel.target_entity, dto_cls=first_dto,
                 )
                 results = await _dispatch_beta_remote(
-                    self._registry, first_rel,
+                    self._scope, self._registry, first_rel,
                     [ve[1] for ve in valid_entries], selection,
                 )
             else:
@@ -1705,15 +1715,10 @@ class Resolver:
                 use_page_loader = (
                     merged is not None and first_page_loader is not None
                 )
-                if use_page_loader:
-                    loader = self._registry.get_loader(
-                        first_page_loader, type_key=type_key,
-                        params_key=merged.params_key(),
-                    )
-                else:
-                    loader = self._get_loader(first_node, rel_name, type_key=type_key)
-                if loader is None:
-                    continue
+                # Column pruning for this group: union of every projection DTO
+                # on the relationship. Computed before the fetch so it is
+                # attached when the scope creates the instance.
+                query_meta = None
                 if first_dto is not None and type_key is not None:
                     query_meta = generate_query_meta_from_dto(first_dto)
                     for dto_cls in projection_dtos:
@@ -1724,7 +1729,22 @@ class Resolver:
                             query_meta['fields'] + other_meta['fields']
                         ))
                         query_meta['request_types'].extend(other_meta['request_types'])
-                    set_query_meta(loader, query_meta)
+                # Both fetches are keyed by the page params inside the scope:
+                # different field defaults → different instances → different
+                # batches (aiodataloader: one instance = one batch).
+                if use_page_loader:
+                    assert merged is not None  # use_page_loader implies a declared Paged
+                    loader = self._scope.paged(
+                        first_rel, merged, type_key=type_key, query_meta=query_meta,
+                        overwrite_meta=True,
+                    )
+                else:
+                    loader = self._get_loader(
+                        first_node, rel_name, type_key=type_key,
+                        query_meta=query_meta, overwrite_meta=True,
+                    )
+                if loader is None:
+                    continue
                 if use_page_loader:
                     commands = _make_page_load_commands(first_rel, keys, merged)
                     results = await loader.load_many(commands)
@@ -1804,6 +1824,7 @@ class Resolver:
         *,
         store: Callable[[Any, str, Any], None],
         paged_provider: Callable[..., Any] | None = None,
+        scope: ResolveScope | None = None,
     ) -> None:
         """Level-by-level BFS relationship resolution using DataLoaders.
 
@@ -1817,11 +1838,19 @@ class Resolver:
         are written there and read back by ``QueryExecutor._serialize``. The
         Resolver owns no entity-result cache — it is a pure dispatcher here.
 
+        ``scope`` is the request's loader-instance table (``ResolveScope``);
+        the executor creates one per ``execute_query`` and passes it down, so
+        loader instances never outlive the request and page params are part
+        of the instance identity (issue #164). Direct callers may omit it and
+        get this Resolver's own scope.
+
         Paged detection uses ``rel_info.page_loader`` (not model metadata);
         paged values come from the ``paged_provider`` closure (specs/019,
         per-call). Local pagination is declared (order_by) — there is no
         global toggle (2026-11 contract).
         """
+        if scope is None:
+            scope = self._scope
         queue: list[_EntityFieldJob] = self._build_entity_field_jobs(
             parents, parent_entity, field_sel, paged_provider,
         )
@@ -1830,7 +1859,7 @@ class Resolver:
             # Concurrent load all fields in this level
             load_results = await asyncio.gather(
                 *(
-                    self._load_entity_field(job, store)
+                    self._load_entity_field(job, store, scope)
                     for job in queue
                 )
             )
@@ -1927,28 +1956,30 @@ class Resolver:
         self,
         job: _EntityFieldJob,
         store: Callable[[Any, str, Any], None],
+        scope: ResolveScope | None = None,
     ) -> list:
         """Load a single field's relationship data and store results.
 
         Returns a flat list of all loaded child entities for the next BFS level.
         """
+        scope = scope if scope is not None else self._scope
         if job.rel_info.is_paginated:
-            return await self._load_entity_field_paginated(job, store)
-        return await self._load_entity_field_batch(job, store)
+            return await self._load_entity_field_paginated(job, store, scope)
+        return await self._load_entity_field_batch(job, store, scope)
 
     async def _load_entity_field_batch(
         self,
         job: _EntityFieldJob,
         store: Callable[[Any, str, Any], None],
+        scope: ResolveScope | None = None,
     ) -> list:
         """Batch load a non-paginated relationship field."""
         from nexusx.loader.query_meta import (
             generate_query_meta_from_selection,
             generate_type_key_from_selection,
-            merge_query_meta,
-            set_query_meta,
         )
 
+        scope = scope if scope is not None else self._scope
         rel_info = job.rel_info
         child_sel = job.child_sel
 
@@ -1959,32 +1990,30 @@ class Resolver:
         if is_paged_remote:
             # β paginated path: member's page_by_<key>_in root.
             results = await _dispatch_beta_remote(
-                self._registry, rel_info, job.parents, child_sel, paged=True,
+                scope, self._registry, rel_info, job.parents, child_sel, paged=True,
             )
         elif is_remote:
             # β path: fetch the whole nested sub-tree (member resolves all).
             results = await _dispatch_beta_remote(
-                self._registry, rel_info, job.parents, child_sel,
+                scope, self._registry, rel_info, job.parents, child_sel,
             )
         else:
             # Build FK lookup from target entity's registered relationships
             target_rels = self._registry.get_relationships(rel_info.target_entity)
             fk_lookup = {name: info.fk_field for name, info in target_rels.items()}
 
-            # Generate type_key for split mode (None in default mode)
+            # type_key for split mode (ignored for identity in default mode)
             type_key = generate_type_key_from_selection(
                 child_sel, rel_info.target_entity, fk_lookup=fk_lookup,
             )
-            loader = self._registry.get_loader(rel_info.loader, type_key=type_key)
-
-            # Inject _query_meta for SQL column pruning
+            # _query_meta for SQL column pruning, attached when the scope
+            # creates the instance (split: set; default: merge/union).
             meta = generate_query_meta_from_selection(
                 child_sel, rel_info.target_entity, fk_lookup=fk_lookup,
             )
-            if type_key is not None and self._registry._split_mode:
-                set_query_meta(loader, meta)
-            else:
-                merge_query_meta(loader, meta)
+            loader = scope.plain(rel_info, type_key=type_key, query_meta=meta)
+            if loader is None:
+                return []  # coalesced: no loader (not expected on this path)
 
             fk_values = [getattr(p, rel_info.fk_field) for p in job.parents]
             results = await loader.load_many(fk_values)
@@ -2010,15 +2039,15 @@ class Resolver:
         self,
         job: _EntityFieldJob,
         store: Callable[[Any, str, Any], None],
+        scope: ResolveScope | None = None,
     ) -> list:
         """Load a paginated relationship field."""
         from nexusx.loader.query_meta import (
             generate_query_meta_from_selection,
             generate_type_key_from_selection,
-            merge_query_meta,
-            set_query_meta,
         )
 
+        scope = scope if scope is not None else self._scope
         rel_info = job.rel_info
         child_sel = job.child_sel
         paged = job.paged  # specs/019: effective Paged (default + gql merge via paged_provider)
@@ -2029,7 +2058,7 @@ class Resolver:
             # which the remote loader can't unwrap (specs/021 GAP A: this
             # branch used to send commands and crash on the paged path).
             results = await _dispatch_beta_remote(
-                self._registry, rel_info, job.parents, child_sel,
+                scope, self._registry, rel_info, job.parents, child_sel,
                 paged=True, page_params=paged,
             )
             all_children: list = []
@@ -2047,18 +2076,16 @@ class Resolver:
         type_key = generate_type_key_from_selection(
             child_sel, rel_info.target_entity, fk_lookup=fk_lookup,
         )
-        loader = self._registry.get_loader(rel_info.page_loader, type_key=type_key)
-
         meta = generate_query_meta_from_selection(
             child_sel, rel_info.target_entity, fk_lookup=fk_lookup,
         )
-        if type_key is not None and self._registry._split_mode:
-            set_query_meta(loader, meta)
-        else:
-            merge_query_meta(loader, meta)
 
         fk_values = [getattr(p, rel_info.fk_field) for p in job.parents]
+        # Volume intent is validated first (clear error), then the page loader
+        # is fetched from the scope **keyed by the page params** — two windows
+        # of the same relationship can never share one batch (issue #164).
         commands = _make_page_load_commands(rel_info, fk_values, paged)
+        loader = scope.paged(rel_info, paged, type_key=type_key, query_meta=meta)
         results = await loader.load_many(commands)
 
         all_children: list = []
@@ -2090,12 +2117,14 @@ class Resolver:
         self._in_resolve = True
         try:
             # Resolver is request-scoped by convention: each resolve() starts a
-            # fresh traversal with empty caches. Reusing a Resolver instance
-            # across requests is supported but pays the cache-clear cost on every
-            # call; long-lived resolvers that want cross-request caching should
-            # bypass this method and call _traverse directly. (issue #77 review)
-            if self._registry is not None and hasattr(self._registry, "clear_cache"):
-                self._registry.clear_cache()
+            # fresh traversal with empty caches. Loader instances are this
+            # Resolver's own request-scoped state (issue #164): reset the scope
+            # instead of clearing the shared ErManager instance cache — a
+            # concurrent GraphQL request on the same ErManager is unaffected.
+            # Adopted (caller-supplied) instances survive the reset. Reusing a
+            # Resolver instance across requests is supported but pays the
+            # reset cost on every call. (issue #77 review)
+            self._scope.reset()
             self._node_collectors.clear()
             self._loader_cache.clear()
             await self._traverse(node)

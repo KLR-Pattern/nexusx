@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiodataloader import DataLoader
 
 from nexusx.loader import query_meta as qm
 from nexusx.loader.registry import (
@@ -169,8 +170,8 @@ class TestEntityFieldBatchRouting:
 
     @pytest.mark.asyncio
     async def test_local_rel_does_not_call_fetch_remote_subtree(self, monkeypatch):
-        """(a) A LOCAL relationship routes through the registry loader and
-        never reaches ``fetch_remote_subtree``."""
+        """(a) A LOCAL relationship routes through the request scope's loader
+        and never reaches ``fetch_remote_subtree``."""
         import nexusx.federation.remote_loader as rl
 
         fetch_calls: list = []
@@ -187,13 +188,20 @@ class TestEntityFieldBatchRouting:
         monkeypatch.setattr(qm, "set_query_meta", lambda *a, **k: None)
         monkeypatch.setattr(qm, "merge_query_meta", lambda *a, **k: None)
 
-        loader = SimpleNamespace(load_many=AsyncMock(return_value=[{"id": 1}]))
-        rel = _fake_rel(LocalRelationship, name="local_rel")
+        # The local branch fetches the instance from the request scope by
+        # loader CLASS (issue #164) — so the fake must be a real DataLoader
+        # subclass whose load_many is observed.
+        load_many = AsyncMock(return_value=[{"id": 1}])
+
+        class _Loader(DataLoader):
+            async def batch_load_fn(self, keys):  # never reached: load_many is faked
+                return []
+
+        _Loader.load_many = load_many
+        rel = _fake_rel(LocalRelationship, name="local_rel", loader=_Loader)
         registry = SimpleNamespace(
             get_relationship=lambda e, f: rel,
             get_relationships=lambda e: {},
-            get_loader=lambda *a, **k: loader,
-            _split_mode=False,
         )
         resolver = Resolver(loader_registry=registry)
 
@@ -211,7 +219,7 @@ class TestEntityFieldBatchRouting:
         )
 
         assert fetch_calls == []  # (a) local never fetches remotely
-        assert loader.load_many.await_count == 1  # it goes through the registry loader
+        assert load_many.await_count == 1  # it goes through the scope's loader
 
     @pytest.mark.asyncio
     async def test_remote_plain_routes_to_fetch_remote_subtree(self, monkeypatch):
@@ -222,7 +230,7 @@ class TestEntityFieldBatchRouting:
         captured: dict = {}
 
         async def spy_fetch(
-                *, registry, rel_info, parents, selection,
+                *, scope=None, registry=None, rel_info=None, parents=None, selection=None,
                 paged=False, page_params=None,
             ):
             captured["rel_info"] = rel_info
@@ -260,7 +268,7 @@ class TestEntityFieldBatchRouting:
         captured: dict = {}
 
         async def spy_fetch(
-                *, registry, rel_info, parents, selection,
+                *, scope=None, registry=None, rel_info=None, parents=None, selection=None,
                 paged=False, page_params=None,
             ):
             captured["paged"] = paged

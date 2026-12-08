@@ -289,6 +289,11 @@ class ComposedErManager:
     ) -> DataLoader[Any, Any] | None:
         """Look up a loader by relationship name.
 
+        Compatibility API (process-scoped instances, see
+        ``ErManager.get_loader``); request paths use
+        :meth:`find_relationship_by_name` + a ``ResolveScope``.
+
+
         Same-name relationships across members raise on ambiguity — aligned
         with ``ErManager.get_loader_by_name``, which raises ``ValueError``
         on same-name collisions within a single manager. With a silent
@@ -298,36 +303,51 @@ class ComposedErManager:
         are wrong. Cross-boundary overlay names participate in the
         ambiguity check too.
         """
+        found = self.find_relationship_by_name(name)
+        if found is None:
+            return None
+        entity, rel_info = found
+        loader_cls = plain_loader_of(rel_info)
+        if loader_cls is None:
+            return None  # coalesced
+        if entity in self._cross_rels:
+            # Cross-boundary layer: the composed manager owns the instance
+            return self._get_cross_loader(loader_cls)
+        member = self._member_for(entity)
+        return member.get_loader_by_name(name, type_key) if member else None
+
+    def find_relationship_by_name(
+        self, name: str
+    ) -> tuple[type, RelationshipInfo] | None:
+        """Locate a relationship by name across members + the cross-boundary
+        overlay: ``(source_entity, info)``. The class-level counterpart of
+        :meth:`get_loader_by_name`; same ambiguity rules.
+        """
         member_hits: list[ErManager] = []
         for m in self._members:
             if any(name in rels for rels in m.get_all_relationships().values()):
                 member_hits.append(m)
-        cross_hit = any(name in rels for rels in self._cross_rels.values())
+        cross_hits = [
+            entity for entity, rels in self._cross_rels.items() if name in rels
+        ]
 
-        total = len(member_hits) + (1 if cross_hit else 0)
+        total = len(member_hits) + len(cross_hits)
         if total == 0:
             return None
         if total > 1:
             raise ValueError(
                 f"Ambiguous loader lookup: relationship '{name}' resolved to "
                 f"{len(member_hits)} member(s)"
-                f"{' plus the cross-boundary layer' if cross_hit else ''} in "
+                f"{' plus the cross-boundary layer' if cross_hits else ''} in "
                 f"ComposedErManager. Use get_loader_for_entity() for precision."
             )
 
         if member_hits:
             # Exactly one member hit: delegate (if several entities inside
             # the member share the name, its own error still fires)
-            return member_hits[0].get_loader_by_name(name, type_key)
-        # Only the cross-boundary layer hit: take its loader class; the
-        # composed manager owns the instance
-        for rels in self._cross_rels.values():
-            rel_info = rels.get(name)
-            if rel_info is not None:
-                loader_cls = plain_loader_of(rel_info)
-                if loader_cls is not None:
-                    return self._get_cross_loader(loader_cls)
-        return None
+            return member_hits[0].find_relationship_by_name(name)
+        entity = cross_hits[0]
+        return entity, self._cross_rels[entity][name]
 
     def get_loader(
         self,
@@ -391,8 +411,10 @@ class ComposedErManager:
     # ── Lifecycle / cache ──────────────────────────────────────
 
     def clear_cache(self) -> None:
-        """Aggregate all members' clear_cache + clear the cross-boundary
-        loader cache."""
+        """Compatibility instance cache only (see
+        ``ErManager.clear_cache``): aggregate all members' clear_cache + clear
+        the cross-boundary loader cache. No production path calls this —
+        request paths reset their own ``ResolveScope``."""
         for m in self._members:
             m.clear_cache()
         self._cross_loader_cache.clear()
@@ -433,6 +455,12 @@ class ComposedErManager:
         # decides on its own; the composed level reports False uniformly).
         # Existing split_mode uses (query_meta column pruning) apply inside
         # each member.
+        return False
+
+    @property
+    def split_mode(self) -> bool:
+        """Public spelling of ``_split_mode`` (always ``False`` here; each
+        member's own policy applies inside that member)."""
         return False
 
     @property

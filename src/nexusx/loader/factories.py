@@ -425,6 +425,19 @@ def create_page_one_to_many_loader(
                 return []
 
             first_cmd = keys[0]
+            # Defence in depth (issue #164): one batch = one window. The
+            # request scope keys page-loader instances by page params, so
+            # production paths cannot mix — raise instead of silently
+            # applying the first command's window to the whole batch.
+            for _other in keys[1:]:
+                if (_other.page_args, _other.order, _other.direction) != (
+                    first_cmd.page_args, first_cmd.order, first_cmd.direction
+                ):
+                    raise ValueError(
+                        "mixed page parameters in one batch — a paginated DataLoader"
+                        " instance must be dedicated to one page; fetch it per"
+                        " page params (ResolveScope.paged)"
+                    )
             page_args: PageArgs = first_cmd.page_args
             fk_values = [cmd.fk_value for cmd in keys]
 
@@ -612,6 +625,19 @@ def create_page_many_to_many_loader(
                 return []
 
             first_cmd = keys[0]
+            # Defence in depth (issue #164): one batch = one window. The
+            # request scope keys page-loader instances by page params, so
+            # production paths cannot mix — raise instead of silently
+            # applying the first command's window to the whole batch.
+            for _other in keys[1:]:
+                if (_other.page_args, _other.order, _other.direction) != (
+                    first_cmd.page_args, first_cmd.order, first_cmd.direction
+                ):
+                    raise ValueError(
+                        "mixed page parameters in one batch — a paginated DataLoader"
+                        " instance must be dedicated to one page; fetch it per"
+                        " page params (ResolveScope.paged)"
+                    )
             page_args: PageArgs = first_cmd.page_args
             fk_values = [cmd.fk_value for cmd in keys]
 

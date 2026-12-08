@@ -295,10 +295,12 @@ async def test_wire_never_carries_aliases_nested():
 
 
 class TestPagedParamsSplit:
-    def test_fetch_passes_params_key_for_isolation(self):
-        """fetch_remote_subtree must route page params into get_loader's
-        params_key — the per-params split that isolates concurrent
-        limit=5 / limit=10 loads (defect 1)."""
+    def test_fetch_routes_page_params_into_instance_identity(self):
+        """fetch_remote_subtree must make page params part of the loader
+        instance's identity — the per-params isolation that keeps concurrent
+        limit=5 / limit=10 loads in separate batches (defect 1, issue #164).
+        Three loads with two distinct windows → exactly two instances; the two
+        limit=5 loads share one (batching preserved)."""
         import asyncio
 
         from pydantic import BaseModel
@@ -306,6 +308,7 @@ class TestPagedParamsSplit:
         from nexusx.federation.remote_loader import fetch_remote_subtree
         from nexusx.loader.pagination import Paged
         from nexusx.loader.registry import ErManager
+        from nexusx.loader.scope import ResolveScope
         from nexusx.query_parser import FieldSelection
 
         class Target(BaseModel):
@@ -316,7 +319,16 @@ class TestPagedParamsSplit:
         rel_info = type("R", (), {})()
         rel_info.target_entity = Target
         rel_info.fk_field = "product_id"
-        rel_info.page_loader = type("L2", (), {})
+        created: list = []
+
+        class L2:
+            def __init__(self):
+                created.append(self)
+
+            async def load_many(self, keys):
+                return []
+
+        rel_info.page_loader = L2
 
         sel = FieldSelection(
             name="Target",
@@ -326,23 +338,11 @@ class TestPagedParamsSplit:
                 "pagination": FieldSelection(name="pagination"),
             },
         )
-
-        calls: list[dict] = []
-
-        def fake_get_loader(loader_cls, **kwargs):
-            calls.append(kwargs)
-
-            class NoopLoader:
-                async def load_many(self, keys):
-                    return []
-
-            return NoopLoader()
-
-        registry.get_loader = fake_get_loader
+        scope = ResolveScope(registry)
 
         async def run(params):
             return await fetch_remote_subtree(
-                registry=registry, rel_info=rel_info, parents=[],
+                scope=scope, rel_info=rel_info, parents=[],
                 selection=sel, paged=True, page_params=params,
             )
 
@@ -352,9 +352,7 @@ class TestPagedParamsSplit:
             )
 
         asyncio.run(main())
-        keys = [c["params_key"] for c in calls]
-        assert (5, 0, None, None, False) in keys
-        assert (10, 0, None, None, False) in keys
+        assert len(created) == 2, [type(c) for c in created]
 
     def test_registry_params_key_isolates_instances(self):
         """The registry-level guarantee: distinct params_key → distinct

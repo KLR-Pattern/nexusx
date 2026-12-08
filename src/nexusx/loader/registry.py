@@ -1103,6 +1103,13 @@ class ErManager:
     ) -> DataLoader[Any, Any]:
         """Get or create a DataLoader[Any, Any] instance (cached per request).
 
+        Compatibility API — a **process-scoped** instance cache kept for
+        callers that fetch loaders from the registry directly. The request
+        paths (``Resolver``, ``QueryExecutor``) no longer use it: they create a
+        :class:`nexusx.loader.scope.ResolveScope` per traversal and keep
+        instances there, because a loader instance is request-scoped state and a
+        shared one merges same-tick batches (issue #164).
+
         In split mode, creates separate instances per type_key so each
         can have its own _query_meta for column pruning.
 
@@ -1137,8 +1144,22 @@ class ErManager:
         return inner[cache_key]
 
     def clear_cache(self) -> None:
-        """Clear cached loader instances (call at start of each request)."""
+        """Clear the compatibility instance cache (see :meth:`get_loader`).
+
+        No production path calls this any more — request paths reset their own
+        ``ResolveScope``. Kept for direct callers of the registry instance API.
+        """
         self._loader_instances.clear()
+
+    @property
+    def split_mode(self) -> bool:
+        """Column-pruning policy: one loader instance per ``(class, type_key)``.
+
+        Public spelling of the historical ``_split_mode``; a
+        :class:`~nexusx.loader.scope.ResolveScope` reads it at creation
+        (``split_by_type=registry.split_mode``).
+        """
+        return self._split_mode
 
     def get_loader_by_name(
         self,
@@ -1151,10 +1172,31 @@ class ErManager:
         Returns the first match, or None if not found.
         Raises ValueError if multiple entities have the same relationship name.
 
-        Used by Resolver for Core API mode Loader() parameter injection.
+        Used by callers of the registry instance API (compatibility — see
+        :meth:`get_loader`); the Resolver resolves names through
+        :meth:`find_relationship_by_name` + a ``ResolveScope``.
         Prefer get_loader_for_entity() when the source entity is known.
         """
-        matches: list[tuple[type[SQLModel], RelationshipInfo]] = []
+        found = self.find_relationship_by_name(name)
+        if found is None:
+            return None
+        _, rel_info = found
+        loader_cls = plain_loader_of(rel_info)
+        if loader_cls is None:
+            return None  # coalesced: resolved inside the member's nested fetch
+        return self.get_loader(loader_cls, type_key=type_key)
+
+    def find_relationship_by_name(
+        self, name: str
+    ) -> tuple[type, RelationshipInfo] | None:
+        """Locate a relationship by name across all entities: ``(entity, info)``.
+
+        The class-level counterpart of :meth:`get_loader_by_name` — request
+        paths use it together with a ``ResolveScope`` instead of the registry
+        instance cache. Same-name relationships on several entities raise
+        ``ValueError``.
+        """
+        matches: list[tuple[type, RelationshipInfo]] = []
         for entity_kls, entity_rels in self._registry.items():
             rel_info = entity_rels.get(name)
             if rel_info is not None:
@@ -1171,11 +1213,7 @@ class ErManager:
                 f"get_loader_for_entity() for precision."
             )
 
-        _, rel_info = matches[0]
-        loader_cls = plain_loader_of(rel_info)
-        if loader_cls is None:
-            return None  # coalesced: resolved inside the member's nested fetch
-        return self.get_loader(loader_cls, type_key=type_key)
+        return matches[0]
 
     def get_loader_for_entity(
         self,
@@ -1399,3 +1437,8 @@ class LoaderRegistry(Protocol):
     def version(self) -> int: ...
     def get_dto_classes(self) -> list[type]: ...
     def get_public_dtos(self) -> list[type]: ...
+
+    # — ResolveScope（请求作用域实例表）读取面（issue #164）—
+    @property
+    def split_mode(self) -> bool: ...
+    def find_relationship_by_name(self, name: str) -> Any | None: ...
