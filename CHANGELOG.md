@@ -1,20 +1,22 @@
 # Changelog
 
-## [Unreleased] — issue #164 (request-scoped loader instances)
+## 7.1.0
 
 ### Fixed
+
+- `limit: 0` on a local paginated relationship (O2M and M2M) no longer reports `has_more: true` — the peek-by-1 window still fetched one row and `1 > 0` claimed a next page for an empty one. The member-side `page_by_<key>_in` root already had this guard (specs/021 GAP E); the two local loaders now match it.
+- `Resolver` caches that read the registry (`should_traverse`, traversable fields) are now scoped per `ErManager` instead of per class. With two ErManagers in one process (ComposedErManager, multi-app, federation tests), the first registry's answer used to freeze in a class-keyed cache and the second registry's relationships were never traversed.
+- A paginated field (or `page_by_<key>_in` root) queried without `limit` or `fetchAll` is rejected **before** execution with `extensions.code = "PAGINATION_INTENT_REQUIRED"` and a path pointing at the field — previously the user's method ran and the loader's `ValueError` surfaced as `RESOLVER_ERROR`. The SDL advertises the three args as optional; this check keeps schema and execution honest.
+- `GraphQLHandler.execute`'s top-level catch-all now returns `extensions.code = "INTERNAL_ERROR"` like every other error path, so agents never hit a `KeyError` on `extensions`.
 - Paged relationship loaders are no longer shared between callers with different page args. `Resolver._load_entity_field_paginated` fetched the page loader from `ErManager` with `type_key` only, so two loads of the same relationship with different `limit`/`offset` that reached the same aiodataloader tick (two paths at one BFS level of a single query, or two concurrent requests on one handler) were merged into one batch and one caller silently received the other's window. Reproduced deterministically by `tests/test_page_loader_batch_isolation.py` (single request 3/3; concurrent requests pinned with a barrier inside `get_all`).
 
-### Changed (internal)
+### Changed (internal, behaviour-preserving)
+
 - **Loader instances are request-scoped state and now live in a `ResolveScope`** (`nexusx.loader.scope`) instead of the process-level `ErManager._loader_instances`. `Resolver` owns one (reset per `resolve()`); `QueryExecutor.execute_query` creates one per call (or takes `scope=` to share across calls of one logical request). The scope asks the registry for relationship metadata and loader **classes** only; an instance's identity is `(loader class, type_key, page params, selection structure)`, so two page windows or two remote sub-trees can never share a batch queue by construction.
 - Request paths no longer call `ErManager.clear_cache()` / `get_loader()` and no longer attach per-call state through the `set_query_meta` / `set_remote_selection` / `set_remote_page_params` / `set_dto_page_params` side-channels — `_query_meta`, `_remote_selection`, `_remote_page_params`, `_dto_page_params` are attached when the scope creates the instance. `ErManager.split_mode` is the public spelling of `_split_mode`; `find_relationship_by_name()` (ErManager + ComposedErManager + `LoaderRegistry`) is the class-level counterpart of `get_loader_by_name()`.
 - `fetch_remote_subtree(scope=…)` / `prepare_dto_loader(scope=…)` take the request scope; the `registry=` form still works for direct callers (a single-use scope is created per call).
 - Defence in depth: both local page loaders (`create_page_one_to_many_loader`, `create_page_many_to_many_loader`) raise `ValueError` on a batch that mixes page args / order / direction instead of applying the first command's window.
 - `ErManager.get_loader` / `get_loader_by_name` / `get_loader_for_entity` / `clear_cache` (and the `ComposedErManager` counterparts) remain as a process-scoped **compatibility** cache for callers that fetch instances from the registry directly; no production path uses them.
-
-## [Unreleased] — issue #160 M1 (suggested minor; spec 026)
-
-### Changed (internal, behaviour-preserving)
 - One leaf module `nexusx.annotation_utils` for every `Optional` / `list` / `Annotated` / `Mapped` unwrapping (`is_optional`, `unwrap_optional`, `unwrap_optional_strict`, `is_union`, `is_list`, `is_list_annotation`, `list_inner`, `strip_annotated`, `is_mapped_wrapper`, `unwrap_mapped`, `core_types`, `is_pydantic`, `safe_issubclass`, `unwrap_func`, `map_annotation`); the 20+ private copies are gone. `introspector._collect_core_types` used to keep `NoneType` in its result — the skip-`None` rule is now the only one.
 - One `dir(entity)` scan (`scanning.method_scanner.iter_entity_callables` / `iter_operations`) shared by `MethodScanner`, `SDLGenerator`, `EntityDiscovery`, `pagination_schema` and voyager.
 - `utils.naming.{pascal_case, snake_case}` and `use_case.context.{is_from_context_annotation, unwrap_from_context}` replace their copies. **Fix on the way:** the CLI used to unwrap *any* subscripted annotation (a `list[int]` parameter became `int` for Typer); only the `Annotated` shell is stripped now.
@@ -23,27 +25,23 @@
 - `response_builder`'s process-level model cache is keyed by the registry; `context` annotation caches are weak; `subset.py` imports `federation.remote_ref` / `loader.pagination` directly.
 
 ### Added
+
 - `Decimal` is a named custom scalar on both GraphQL paths (compose used to reject it generically; entity-first silently mapped it to `String`). Wire value unchanged (string).
 - `ErManager.session_factory`, `ErManager.dto_batch_roots`, `ErManager.register_dto_batch_roots()`; `nexusx.use_case.create_use_case_router` export.
 - `mypy --strict` is enforced in CI (`scripts/check-mypy.sh`) for the cleared modules: `annotation_utils`, `decorator`, `relationship`, `context`, `discovery`, `scanning`, `utils/*`, `loader/*`. Whole-package errors 487 → 132.
 
+### Docs
+
+- `decorator.py` / `how_it_works.md` / `llms-full.txt` / package docstring synced with the 7.0 contract: verbatim method names on `{Entity}Query` group types (no `{entityName}{methodName}`), `sa_relationship_kwargs={"order_by": ...}` as the pagination opt-in (SQLModel's `Relationship` has no `order_by` kwarg), no `enable_pagination`, `limit`-or-`fetchAll` intent rule.
+
 ### Deprecated (removal in 8.0)
+
 - `QueryParser.parse_document` (merged-operations hazard — use `parse_operations` / `parse`), `QueryParser.validate_no_aliases`, `utils.naming.to_camel_case`, one-argument `ErManager.get_dto_loader(<field_name>)`, the `FieldInfo` aliases above.
 - `UseCaseService` now logs a warning (instead of silently skipping) for a sync `@query` / `@mutation` method.
 
 ### Removed (dead code)
+
 - `execution.FieldTreeBuilder`, `utils.schema_helpers.collect_enum_types`, `utils.type_utils.get_return_entity_type`, `QueryParser(entity_field_names=)` (never read), two empty `if TYPE_CHECKING: pass` blocks, two wrapper layers around `is_active_paginated_relationship`.
-
-## [Unreleased] — issue #160 M0 (suggested patch)
-
-### Fixed
-- `limit: 0` on a local paginated relationship (O2M and M2M) no longer reports `has_more: true` — the peek-by-1 window still fetched one row and `1 > 0` claimed a next page for an empty one. The member-side `page_by_<key>_in` root already had this guard (specs/021 GAP E); the two local loaders now match it.
-- `Resolver` caches that read the registry (`should_traverse`, traversable fields) are now scoped per `ErManager` instead of per class. With two ErManagers in one process (ComposedErManager, multi-app, federation tests), the first registry's answer used to freeze in a class-keyed cache and the second registry's relationships were never traversed.
-- A paginated field (or `page_by_<key>_in` root) queried without `limit` or `fetchAll` is rejected **before** execution with `extensions.code = "PAGINATION_INTENT_REQUIRED"` and a path pointing at the field — previously the user's method ran and the loader's `ValueError` surfaced as `RESOLVER_ERROR`. The SDL advertises the three args as optional; this check keeps schema and execution honest.
-- `GraphQLHandler.execute`'s top-level catch-all now returns `extensions.code = "INTERNAL_ERROR"` like every other error path, so agents never hit a `KeyError` on `extensions`.
-
-### Docs
-- `decorator.py` / `how_it_works.md` / `llms-full.txt` / package docstring synced with the 7.0 contract: verbatim method names on `{Entity}Query` group types (no `{entityName}{methodName}`), `sa_relationship_kwargs={"order_by": ...}` as the pagination opt-in (SQLModel's `Relationship` has no `order_by` kwarg), no `enable_pagination`, `limit`-or-`fetchAll` intent rule.
 
 ## 7.0.0
 

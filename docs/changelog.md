@@ -1,5 +1,5 @@
 ---
-description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.0.0."
+description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.1.0."
 ---
 
 # Changelog
@@ -10,35 +10,30 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 > Pre-3.0 history is not included here. See `git log` and the historical tags for changes before 3.0.0.
 
-## 7.1.0 (unreleased)
+## 7.1.0
 
-### 7.1.0 — issue #160 milestone M1（spec 026 内部收敛）
+### 7.1.0 (2026-12-08)
 
-> Semver suggestion: **minor** — no public behaviour change except two documented corrections (CLI list-parameter typing; `Decimal` fields render as `Decimal` instead of `String`); `RelationshipInfo` becomes an ABC (it was never meant to be instantiated — its own 7.0.0 docstring said so).
+> **minor** — ships three things that were never released on their own: the #160 M0 hotfixes (planned as 7.0.1), the #164 page-loader isolation fix, and the #160 M1 internal consolidation. No public behaviour change except the documented corrections below; internal API tightened (see deprecated).
 
-- refactor:
+- fix（#164 — page loaders are isolated per window and per request）:
+  - **Paged relationship loaders are no longer shared between callers with different page args.** Two loads of the same relationship that reached the same aiodataloader tick — two paths at one BFS level of a single query, or two concurrent requests on one handler — shared one instance, were merged into one batch, and one caller silently received the other's window. Loader instances are now request-scoped state owned by a `ResolveScope` (`nexusx.loader.scope`): `Resolver` holds one (reset per `resolve()`), `QueryExecutor.execute_query` creates one per call (`scope=` to share across calls of one request). Instance identity = `(loader class, type_key, page params, selection structure)`. Request paths no longer call `ErManager.clear_cache()` / `get_loader()` nor the `set_*` side-channels; those registry methods remain as a compatibility cache for direct callers. Both local page loaders raise `ValueError` on a mixed batch. Locked by `tests/test_page_loader_batch_isolation.py` (single request, concurrent requests, `ComposedErManager`, loader-level guard).
+- fix（#160 M0）:
+  - **`limit: 0` claimed a next page on local relationships**: `posts(limit: 0)` returned `items=[]` with `has_more: true` on both the one-to-many and many-to-many paged loaders. The peek-by-1 window (`rn BETWEEN offset+1 AND offset+1+limit`) still fetches one row, and `len(rows) > effective_limit` evaluated `1 > 0`. The member-side `page_by_<key>_in` root already carried the `effective_limit > 0` guard (specs/021 GAP E); the two local loaders now match it. Locked by `tests/test_review_160_regressions.py`.
+  - **Registry-dependent Resolver caches were keyed by class alone**: `_compute_should_traverse` and `Resolver._get_traversable_fields` both consult the registry's relationship table, yet cached their result on the class (`_ClassMeta.should_traverse`, `Resolver._traversable_fields_cache`). Two ErManagers in one process — `ComposedErManager`, multi-app, federation tests — share DTO classes, so the first registry's answer poisoned the second and its relationships were silently never traversed. Both caches now live in a `WeakKeyDictionary` keyed by the registry object (shared across that registry's Resolvers, released with it); `_ClassMeta.should_traverse` is removed.
+  - **Pagination intent is validated before execution**: a paginated relationship field or `page_by_<key>_in` root queried without `limit` or `fetchAll` now fails in `_validate_paginated_package` with `extensions.code = "PAGINATION_INTENT_REQUIRED"` and a path pointing at the field; the user's method no longer runs. Previously the loader's `ValueError` surfaced as `RESOLVER_ERROR` after execution. The loader-side and mounter-side guards remain as defence in depth.
+  - **Machine-readable code on the top-level catch-all**: `GraphQLHandler.execute`'s generic `except` returned a bare `{message}`; it now carries `extensions.code = "INTERNAL_ERROR"` like `ALIAS_CONFLICT` / `RESOLVER_ERROR` / `SKIPPED_PRIOR_FAILURE` / `BARE_GROUP_FIELD`.
+- refactor（#160 M1）:
   - **一个叶子模块收编全部类型解包**：`nexusx.annotation_utils`（`is_optional` / `unwrap_optional` / `unwrap_optional_strict` / `is_union` / `is_list` / `is_list_annotation` / `list_inner` / `strip_annotated` / `is_mapped_wrapper` / `unwrap_mapped` / `core_types` / `is_pydantic` / `safe_issubclass` / `unwrap_func` / `map_annotation`），删除 20+ 份私有副本；两个 Optional 解包器有意区分（取首个非 None 臂 vs 仅单一臂）。`tests/test_annotation_utils.py` 用改动前实现推导的对照表锁定行为。
   - **一次 `dir(entity)` 扫描**：`scanning.method_scanner.iter_entity_callables` / `iter_operations`，SDL / 内省 / 实体发现 / 分页根 / voyager 共用（8 → 2，剩余一处是 `by_<key>_in` 名字模式查找）。
   - **变体在类型层可辨别**：`RelationshipInfo` 为 ABC；`direction` 为 `Literal`；三个带 loader 的变体 `loader` 必填；`loader_classes()`；`plain_loader_of()` / `page_capability_of()` 替代 20 处 `getattr` 鸭子读。`BatchPageCapability` / `PageOrderDescriptor` 定义移到 `loader.pagination`，`federation.contract` 原地 re-export（wire 不变）。`Relationship` 与 `RemoteRelationship` 共享 `RelationshipBase`。
   - 命名：`compose_schema.FieldInfo → ComposeField`、`voyager.type.FieldInfo → VoyagerField`（旧名保留为别名）。`response_builder` 模型缓存按 registry 分桶；`context` 注解缓存弱引用。
   - **mypy 强制**：`scripts/check-mypy.sh` 在 CI 对清零模块开启 strict（loader/*、utils/*、scanning、discovery、decorator、relationship、context、annotation_utils），全包错误 487 → 132。pyproject 不再全局声称 strict。
-- fix:
+- fix（#160 M1）:
   - CLI 参数解包：`list[int]` 参数曾因解包任意下标注解而变成 `int`；现在只剥 `Annotated` 外壳。
   - `Decimal` 在两条 GraphQL 路径上都是具名标量 `Decimal`（compose 原来泛化拒绝，entity-first 静默映射为 String）；wire 值不变。
 - deprecated（8.0 删除）：`QueryParser.parse_document` / `validate_no_aliases`、`utils.naming.to_camel_case`、一参 `get_dto_loader`、`FieldInfo` 别名；`UseCaseService` 上的同步 `@query` 方法被跳过时现在会打 warning。
-
-## 7.0.1 (unreleased)
-
-### 7.0.1 — issue #160 milestone M0
-
-> Semver suggestion: **patch** — behaviour fixes only; no public API change.
-
-- fix:
-  - **`limit: 0` claimed a next page on local relationships**: `posts(limit: 0)` returned `items=[]` with `has_more: true` on both the one-to-many and many-to-many paged loaders. The peek-by-1 window (`rn BETWEEN offset+1 AND offset+1+limit`) still fetches one row, and `len(rows) > effective_limit` evaluated `1 > 0`. The member-side `page_by_<key>_in` root already carried the `effective_limit > 0` guard (specs/021 GAP E); the two local loaders now match it. Locked by `tests/test_review_160_regressions.py`.
-  - **Registry-dependent Resolver caches were keyed by class alone**: `_compute_should_traverse` and `Resolver._get_traversable_fields` both consult the registry's relationship table, yet cached their result on the class (`_ClassMeta.should_traverse`, `Resolver._traversable_fields_cache`). Two ErManagers in one process — `ComposedErManager`, multi-app, federation tests — share DTO classes, so the first registry's answer poisoned the second and its relationships were silently never traversed. Both caches now live in a `WeakKeyDictionary` keyed by the registry object (shared across that registry's Resolvers, released with it); `_ClassMeta.should_traverse` is removed.
-  - **Pagination intent is validated before execution**: a paginated relationship field or `page_by_<key>_in` root queried without `limit` or `fetchAll` now fails in `_validate_paginated_package` with `extensions.code = "PAGINATION_INTENT_REQUIRED"` and a path pointing at the field; the user's method no longer runs. Previously the loader's `ValueError` surfaced as `RESOLVER_ERROR` after execution. The loader-side and mounter-side guards remain as defence in depth.
-  - **Machine-readable code on the top-level catch-all**: `GraphQLHandler.execute`'s generic `except` returned a bare `{message}`; it now carries `extensions.code = "INTERNAL_ERROR"` like `ALIAS_CONFLICT` / `RESOLVER_ERROR` / `SKIPPED_PRIOR_FAILURE` / `BARE_GROUP_FIELD`.
-- docs:
+- docs（#160 M0）:
   - `decorator.py`, `how_it_works.md`, `llms-full.txt` and the package docstring describe the 7.0 contract: verbatim method names on `{Entity}Query` group types (not `{entityName}{methodName}`), `sa_relationship_kwargs={"order_by": ...}` as the pagination opt-in (SQLModel's `Relationship` has no `order_by` kwarg), no `enable_pagination`, `limit`-or-`fetchAll` intent rule. `QueryExecutor._serialize`'s docstring no longer claims "no fallback" (the builder does fall back, with a warning).
 
 ## 7.0.0
