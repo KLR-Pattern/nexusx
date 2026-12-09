@@ -200,3 +200,23 @@ class TestCoreTypesAndClasses:
         assert au.unwrap_func(Owner().bound).__name__ == "bound"
         assert au.unwrap_func(plain) is plain
         assert au.unwrap_func("not-callable") == "not-callable"
+
+
+@pytest.mark.xfail(
+
+
+    strict=True, reason="#168 C1 — annotation_utils helpers disagree about Mapped[...]"
+
+
+)
+class TestOnePredicatePerConcept:
+    """The leaf module exists to end drift between unwrapping copies (R1), so
+    its own helpers must not disagree. ``is_list_annotation`` already looks
+    through ``Mapped[list[X]]``; ``core_types`` — the "which classes does this
+    annotation reach" helper — does not, which makes the two answer differently
+    about the same SQLAlchemy annotation (#166 C1)."""
+
+    def test_core_types_sees_through_mapped_like_is_list_annotation_does(self):
+        assert au.is_list_annotation(Mapped[list[X]]) is True
+        assert au.core_types(Mapped[list[X]]) == [X]
+        assert au.core_types(Mapped[X]) == [X]
