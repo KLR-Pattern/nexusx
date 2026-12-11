@@ -34,11 +34,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from nexusx.annotation_utils import iter_annotation_metadata
+
 # ──────────────────────────────────────────────────────────
 # ExposeAs — expose field value to descendant nodes
 # ──────────────────────────────────────────────────────────
 
-@dataclass
+@dataclass(frozen=True)
 class ExposeInfo:
     """Metadata for ExposeAs annotation."""
     alias: str
@@ -64,7 +66,7 @@ def ExposeAs(alias: str) -> ExposeInfo:
 # SendTo — send field value to ancestor's Collector
 # ──────────────────────────────────────────────────────────
 
-@dataclass
+@dataclass(frozen=True)
 class SendToInfo:
     """Metadata for SendTo annotation."""
     collector_name: str | tuple[str, ...]
@@ -147,6 +149,13 @@ _send_to_cache: weakref.WeakKeyDictionary[type, dict[str, tuple[str, ...]]] = (
 )
 
 
+def _field_metadata(field_info: Any) -> tuple[Any, ...]:
+    """Return metadata from ``FieldInfo.metadata`` or nested ``Annotated`` arms."""
+    if field_info.metadata:
+        return tuple(field_info.metadata)
+    return iter_annotation_metadata(field_info.annotation)
+
+
 def scan_expose_fields(kls: type[BaseModel]) -> dict[str, str]:
     """Scan a class for fields with ExposeAs annotation.
 
@@ -160,7 +169,7 @@ def scan_expose_fields(kls: type[BaseModel]) -> dict[str, str]:
         return cached
     result: dict[str, str] = {}
     for field_name, field_info in kls.model_fields.items():
-        for meta in field_info.metadata:
+        for meta in _field_metadata(field_info):
             if isinstance(meta, ExposeInfo):
                 result[field_name] = meta.alias
                 break
@@ -183,7 +192,7 @@ def scan_send_to_fields(kls: type[BaseModel]) -> dict[str, tuple[str, ...]]:
         return cached
     result: dict[str, tuple[str, ...]] = {}
     for field_name, field_info in kls.model_fields.items():
-        for meta in field_info.metadata:
+        for meta in _field_metadata(field_info):
             if isinstance(meta, SendToInfo):
                 name = meta.collector_name
                 result[field_name] = (name,) if isinstance(name, str) else tuple(name)
@@ -196,7 +205,7 @@ def scan_send_to_fields(kls: type[BaseModel]) -> dict[str, tuple[str, ...]]:
 # AutoLoad — automatic relationship loading
 # ──────────────────────────────────────────────────────────
 
-@dataclass
+@dataclass(frozen=True)
 class AutoLoadInfo:
     """Metadata for AutoLoad annotation."""
     origin: str | None = None  # Override relationship name, defaults to field name

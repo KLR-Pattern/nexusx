@@ -19,6 +19,16 @@ from aiodataloader import DataLoader
 from pydantic import BaseModel
 from sqlmodel import SQLModel
 
+from nexusx.loader.join_conditions import (
+    split_by_table as _split_by_table,
+)
+from nexusx.loader.ordering import (
+    _apply_direction as _apply_dir,
+)
+from nexusx.loader.ordering import (
+    _build_order_expressions as _build_order,
+)
+
 if TYPE_CHECKING:
     from nexusx.loader.pagination import PageArgs, PaginatedPackage
 
@@ -57,44 +67,6 @@ def _apply_filters(stmt: Any, filters: list[Any] | None) -> Any:
     if filters:
         return stmt.where(*filters)
     return stmt
-
-
-def _iter_condition_columns(expr: Any) -> list[Any]:
-    """ColumnClause nodes of an extra-condition expression tree.
-
-    Shared with registry's build-time validation so both classify a
-    condition's referenced columns identically.
-    """
-    from sqlalchemy.sql.elements import ColumnClause
-    from sqlalchemy.sql.visitors import iterate
-
-    return [n for n in iterate(expr) if isinstance(n, ColumnClause)]
-
-
-def _split_by_table(
-    filters: list[Any] | None, table: Any
-) -> tuple[list[Any], list[Any]]:
-    """Split extra conditions into (all-columns-on-`table`, rest).
-
-    Used by the two-step M2M loader (specs/025): the secondary-table query and
-    the target query run separately, so a condition may only be applied to the
-    statement whose FROM actually contains its columns — otherwise SQLAlchemy
-    derives an implicit cross join and the condition silently matches
-    everything. Build-time validation (registry) guarantees every condition
-    sits entirely on one side, so this partition is exhaustive.
-    """
-    if not filters:
-        return [], []
-    table_cols = set(table.c)
-    on_table: list[Any] = []
-    rest: list[Any] = []
-    for f in filters:
-        cols = _iter_condition_columns(f)
-        if cols and all(c in table_cols for c in cols):
-            on_table.append(f)
-        else:
-            rest.append(f)
-    return on_table, rest
 
 
 def _dedupe_fields(fields: list[str]) -> list[str]:
@@ -414,13 +386,6 @@ def create_page_one_to_many_loader(
         async def batch_load_fn(self, keys: list[Any]) -> list[Any]:
             from sqlalchemy import func, select
 
-            from nexusx.standard_queries import (
-                _apply_direction as _apply_dir,
-            )
-            from nexusx.standard_queries import (
-                _build_order_expressions as _build_order,
-            )
-
             if not keys:
                 return []
 
@@ -459,11 +424,21 @@ def create_page_one_to_many_loader(
             order_terms = None
             if page_orders_resolved is not None:
                 order_name = first_cmd.order or default_order
-                if order_name and order_name in page_orders_resolved:
+                if order_name is not None:
+                    if order_name not in page_orders_resolved:
+                        raise ValueError(
+                            f"Unknown order profile {order_name!r} for "
+                            f"{source_kls.__name__}.{rel_name}"
+                        )
                     order_terms = _apply_dir(
                         page_orders_resolved[order_name].terms,
                         first_cmd.direction,
                     )
+            elif first_cmd.order is not None:
+                raise ValueError(
+                    f"Unknown order profile {first_cmd.order!r} for "
+                    f"{source_kls.__name__}.{rel_name} (no __pagination_orders__ declared)"
+                )
 
             extra_fields = [target_fk_col_name, sort_field, pk_col_name]
             if order_terms is not None:
@@ -614,13 +589,6 @@ def create_page_many_to_many_loader(
         async def batch_load_fn(self, keys: list[Any]) -> list[Any]:
             from sqlalchemy import func, select
 
-            from nexusx.standard_queries import (
-                _apply_direction as _apply_dir,
-            )
-            from nexusx.standard_queries import (
-                _build_order_expressions as _build_order,
-            )
-
             if not keys:
                 return []
 
@@ -655,11 +623,21 @@ def create_page_many_to_many_loader(
             order_terms = None
             if page_orders_resolved is not None:
                 order_name = first_cmd.order or default_order
-                if order_name and order_name in page_orders_resolved:
+                if order_name is not None:
+                    if order_name not in page_orders_resolved:
+                        raise ValueError(
+                            f"Unknown order profile {order_name!r} for "
+                            f"{source_kls.__name__}.{rel_name}"
+                        )
                     order_terms = _apply_dir(
                         page_orders_resolved[order_name].terms,
                         first_cmd.direction,
                     )
+            elif first_cmd.order is not None:
+                raise ValueError(
+                    f"Unknown order profile {first_cmd.order!r} for "
+                    f"{source_kls.__name__}.{rel_name} (no __pagination_orders__ declared)"
+                )
 
             extra_fields = [target_match_col_name, sort_field, pk_col_name]
             if order_terms is not None:

@@ -89,9 +89,12 @@ module = [
     "nexusx.utils.*",
     "nexusx.loader.registry",
     "nexusx.loader.factories",
+    "nexusx.loader.join_conditions",
+    "nexusx.loader.ordering",
     "nexusx.loader.composed",
     "nexusx.loader.pagination",
     "nexusx.loader.query_meta",
+    "nexusx.loader.scope",
 ]
 # mypy 2.1 applies ``strict`` inside an override globally (verified: an override
 # for an unrelated module tightened every other module), so the strict bundle is

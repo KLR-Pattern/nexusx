@@ -1,27 +1,18 @@
-"""The roots ``add_standard_queries`` generates are honest about themselves.
+"""The roots ``add_standard_queries`` generates are honest about themselves (#168 E1).
 
-Each generated root is a classmethod with hand-written ``__annotations__`` and
-(usually) a ``__signature__``. Three things reviewers kept tripping over:
-
-* ``page_by_<key>_in`` annotates its return as ``list[dict]`` while it returns
-  ``list[KeyedPaginatedPackage]`` — the type system cannot see the package;
-* the four roots do not agree on whether ``__signature__`` is written at all
-  (``by_filter`` has none), and ``by_filter``'s annotations do not mention its
-  ``limit`` parameter;
-* the roots are attached to the **entity class** once, with the first caller's
-  session factory captured in the closure — a second handler over the same
-  entities (multi-app, or just a second test) silently queries the first
-  handler's engine.
+* ``page_by_<key>_in`` annotates its return as ``list[KeyedPaginatedPackage]``;
+* every generated root exposes matching ``__annotations__`` and ``__signature__``;
+* calling ``add_standard_queries`` (or constructing a second ``GraphQLHandler``)
+  with a new session factory binds each caller to its own database engine.
 """
 
 import inspect
 
-import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import Field, SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from nexusx import AutoQueryConfig, BatchPageConfig, OrderTerm, PageOrder
+from nexusx import AutoQueryConfig, BatchPageConfig, GraphQLHandler, OrderTerm, PageOrder
 from nexusx.annotation_utils import unwrap_func
 from nexusx.loader.pagination import KeyedPaginatedPackage
 from nexusx.standard_queries import add_standard_queries
@@ -45,7 +36,11 @@ class SqReview(SqBase, table=True):
     rating: int = 0
 
 
-class SqNote(SqBase, table=True):
+class SqNoteBase(SQLModel):
+    pass
+
+
+class SqNote(SqNoteBase, table=True):
     """A second entity so the session-factory test does not share class state."""
 
     __tablename__ = "sq_note"
@@ -55,9 +50,7 @@ class SqNote(SqBase, table=True):
 
 
 SqBase.model_rebuild()
-
-_E1 = "#168 E1 — generated roots: wrong annotations, first session factory captured"
-pytestmark = pytest.mark.xfail(strict=True, reason=_E1)
+SqNoteBase.model_rebuild()
 
 
 def _generated_review_roots() -> dict[str, object]:
@@ -94,13 +87,22 @@ async def test_standard_queries_follow_the_session_factory_that_added_them(tmp_p
     first_engine, first = await _db("first", "from-first")
     second_engine, second = await _db("second", "from-second")
     try:
-        add_standard_queries([SqNote], AutoQueryConfig(), first)
-        add_standard_queries([SqNote], AutoQueryConfig(), second)
+        h1 = GraphQLHandler(
+            base=SqNoteBase, session_factory=first, auto_query_config=AutoQueryConfig(),
+        )
+        h2 = GraphQLHandler(
+            base=SqNoteBase, session_factory=second, auto_query_config=AutoQueryConfig(),
+        )
         row = await SqNote.by_id(id=1)
         assert row is not None and row.body == "from-second", (
             "the roots added last must query the session factory that added them, "
             f"got {row.body if row else None!r}"
         )
+        # Both handlers keep their own bound roots and query their own engines concurrently.
+        r1 = await h1.execute("{ SqNote { by_id(id: 1) { body } } }")
+        r2 = await h2.execute("{ SqNote { by_id(id: 1) { body } } }")
+        assert r1["data"]["SqNote"]["by_id"]["body"] == "from-first"
+        assert r2["data"]["SqNote"]["by_id"]["body"] == "from-second"
     finally:
         await first_engine.dispose()
         await second_engine.dispose()

@@ -3,13 +3,10 @@
 ``Relationship(fk=…, target=…, loader=fn)`` on an entity is an opaque batch
 function: it has no SQL behind it, so "can this relationship window at all?"
 has no meaning for it. Today ``_build_custom_relationship_info`` models it as
-``LocalRelationship(direction="CUSTOM")`` — ``can_paginate`` is inherited as
-``True``, and three consumers special-case ``direction == "CUSTOM"`` to
-compensate. The variant layer's own rule is "the type is the discriminator";
-this test pins the fifth variant.
+``CustomRelationship`` — ``can_paginate`` and ``is_paginated`` are both ``False``,
+and consumers branch on ``isinstance(rel, CustomRelationship)`` (#168 A4).
 """
 
-import pytest
 from sqlmodel import Field, SQLModel
 
 import nexusx.loader.registry
@@ -42,13 +39,6 @@ class CuUser(CuBase, table=True):
     ]
 
 
-@pytest.mark.xfail(
-
-
-    strict=True, reason="#168 A4 — custom relationships are LocalRelationship(direction='CUSTOM')"
-
-
-)
 def test_custom_relationship_is_its_own_variant():
     CustomRelationship = getattr(nexusx.loader.registry, "CustomRelationship", None)
     assert CustomRelationship is not None, (
@@ -58,6 +48,5 @@ def test_custom_relationship_is_its_own_variant():
     er = ErManager(entities=[CuUser, CuTag], session_factory=get_test_session_factory())
     rel_info = er.get_relationship(CuUser, "tags")
     assert isinstance(rel_info, CustomRelationship)
-    # An opaque loader cannot window — the inherited `True` is wrong.
     assert rel_info.can_paginate is False
     assert rel_info.is_paginated is False

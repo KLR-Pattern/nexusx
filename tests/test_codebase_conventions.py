@@ -7,20 +7,17 @@ Source / AST checks over ``src/nexusx`` so they run as tests:
   (``loader.registry`` → ``loader.factories._iter_condition_columns``) or up
   into ``standard_queries`` for ordering helpers — both are edges of the latent
   module cycle (#160 ARCH_1);
-* function-level ``from nexusx.`` imports — the symptom of that cycle — stay
-  under a budget that only goes down.
+* function-level ``nexusx`` imports — the symptom of that cycle — stay under an
+  AST-counted budget that only goes down.
 """
 
 import ast
-import re
 from pathlib import Path
-
-import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "nexusx"
 
 # Lower this as ARCH_1 is paid down; never raise it.
-LAZY_NEXUSX_IMPORT_BUDGET = 101
+LAZY_NEXUSX_IMPORT_BUDGET = 67
 
 
 def _python_files():
@@ -40,7 +37,31 @@ def _imports(tree: ast.AST):
                 yield node, alias
 
 
-@pytest.mark.xfail(strict=True, reason="#168 C2 — 8 inline __func__ unwraps remain")
+def _lazy_nexusx_imports(tree: ast.Module) -> list[tuple[int, str]]:
+    """Return ``(lineno, module)`` for every non-top-level ``nexusx`` import."""
+    top_level_ids: set[int] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            top_level_ids.add(id(stmt))
+        elif isinstance(stmt, ast.If):
+            # Top-level guards (e.g. ``if TYPE_CHECKING:``) are module-level, not lazy.
+            for child in ast.walk(stmt):
+                if isinstance(child, (ast.Import, ast.ImportFrom)):
+                    top_level_ids.add(id(child))
+
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if id(node) in top_level_ids:
+            continue
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("nexusx"):
+            found.append((node.lineno, node.module or "nexusx"))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "nexusx" or alias.name.startswith("nexusx."):
+                    found.append((node.lineno, alias.name))
+    return found
+
+
 def test_func_unwrapping_lives_only_in_annotation_utils():
     offenders = []
     for path in _python_files():
@@ -58,7 +79,6 @@ def test_func_unwrapping_lives_only_in_annotation_utils():
     )
 
 
-@pytest.mark.xfail(strict=True, reason="#168 A5 — registry.py imports a private factories helper")
 def test_loader_registry_imports_no_private_factory_helpers():
     tree = ast.parse((SRC / "loader" / "registry.py").read_text())
     private = [
@@ -74,9 +94,6 @@ def test_loader_registry_imports_no_private_factory_helpers():
     )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#168 A5 — loader/factories imports ordering helpers from standard_queries"
-)
 def test_loader_factories_do_not_import_standard_queries():
     tree = ast.parse((SRC / "loader" / "factories.py").read_text())
     upward = sorted(
@@ -91,9 +108,11 @@ def test_loader_factories_do_not_import_standard_queries():
 
 
 def test_lazy_nexusx_imports_stay_under_budget():
-    pattern = re.compile(r"^[ \t]+from nexusx\.", re.M)
-    count = sum(len(pattern.findall(p.read_text())) for p in _python_files())
+    count = sum(
+        len(_lazy_nexusx_imports(ast.parse(p.read_text())))
+        for p in _python_files()
+    )
     assert count <= LAZY_NEXUSX_IMPORT_BUDGET, (
-        f"{count} function-level `from nexusx.` imports "
+        f"{count} function-level `nexusx` imports "
         f"(budget {LAZY_NEXUSX_IMPORT_BUDGET}); the latent import cycle grew"
     )

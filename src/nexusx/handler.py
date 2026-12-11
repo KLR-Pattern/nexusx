@@ -15,7 +15,10 @@ from nexusx.introspection import IntrospectionGenerator
 from nexusx.loader.registry import ErManager
 from nexusx.query_parser import QueryParser, ResponseKeyConflictError
 from nexusx.sdl_generator import SDLGenerator
-from nexusx.standard_queries import AutoQueryConfig, add_standard_queries
+from nexusx.standard_queries import (
+    AutoQueryConfig,
+    build_standard_queries_for_entities,
+)
 
 if TYPE_CHECKING:
     # specs/019: er_manager 注入路径接受任意 LoaderRegistry（ErManager / ComposedErManager）
@@ -48,7 +51,9 @@ class GraphQLHandler:
             base=BaseEntity,
             session_factory=async_session,
         )
-        result = await handler.execute('{ users { id name posts { items { title } } } }')
+        result = await handler.execute(
+            '{ User { get_all { id name posts(limit: 5) { items { title } } } } }'
+        )
         ```
     """
 
@@ -123,6 +128,7 @@ class GraphQLHandler:
         self._query_description = query_description
         self._mutation_description = mutation_description
 
+        generated_std: dict[type, dict[str, Any]] = {}
         if er_manager is not None:
             # specs/019 US3 注入路径：用预构造 registry + 合并实体集，跳过 discovery
             # 与内部 ErManager 构造。关系解析委托注入的 registry（multi-engine）。
@@ -139,19 +145,24 @@ class GraphQLHandler:
             )
         else:
             # Discover entities with decorators and their related entities
-            discovery = EntityDiscovery(base)
+            discovery = EntityDiscovery(base)  # type: ignore[arg-type]
             self.entities = discovery.discover(include_all=auto_query_config is not None)
 
-            # Add standard queries if auto_query_config is provided. The config is
-            # pure policy; the session_factory comes from this handler (resolved
-            # from the caller — Application / builder / direct).
+            # Build and install standard queries if auto_query_config is provided.
+            # Per-handler bindings (``generated_std``) ensure two handlers over the
+            # same entity classes each dispatch against their own session_factory (#168 E1).
             if auto_query_config is not None:
-                add_standard_queries(self.entities, auto_query_config, session_factory)
+                generated_std = build_standard_queries_for_entities(
+                    self.entities, auto_query_config, session_factory
+                )
+                for entity, methods in generated_std.items():
+                    for name, method in methods.items():
+                        setattr(entity, name, method)
 
             # Build ErManager for DataLoader-based relationship resolution
             self._er_manager = ErManager(
                 entities=self.entities,
-                session_factory=session_factory,
+                session_factory=session_factory,  # type: ignore[arg-type]
                 service_name=service_name,
                 expose_mounted_endpoints=expose_mounted_endpoints,
                 dto_classes=dto_classes,
@@ -179,6 +190,14 @@ class GraphQLHandler:
 
         self._scanner = MethodScanner()
         self._query_methods, self._mutation_methods = self._scanner.scan(self.entities)
+        # Bind this handler's own generated standard-query methods into its
+        # dispatch table so a later handler over the same entities cannot
+        # overwrite this handler's session_factory closure.
+        for entity, methods in generated_std.items():
+            group = self._query_methods.setdefault(entity.__name__, {})
+            for name, descriptor in methods.items():
+                bound = descriptor.__get__(None, entity)
+                group[name] = (entity, bound)
 
         # Initialize executor with DataLoader support. The introspection adapter
         # reads the live (version-cached) generator, so __schema reflects federation.
@@ -213,6 +232,7 @@ class GraphQLHandler:
                     self._er_manager.get_all_entities(),
                     query_description=self._query_description,
                     mutation_description=self._mutation_description,
+                    loader_registry=self._er_manager,
                 ),
             )
         return self._sdl_cache[1]

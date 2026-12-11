@@ -39,7 +39,7 @@ jobs:
         run: uv sync --all-extras
 
       - name: Run linter
-        run: uv run ruff check src/
+        run: uv run ruff check src/ tests/
 
       - name: Type-check strict modules
         run: ./scripts/check-mypy.sh

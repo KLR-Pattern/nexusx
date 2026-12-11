@@ -116,6 +116,7 @@ class SDLGenerator:
         entities: list[type[SQLModel]],
         query_description: str | None = None,
         mutation_description: str | None = None,
+        loader_registry: Any | None = None,
     ):
         """Initialize the SDL generator.
 
@@ -123,6 +124,8 @@ class SDLGenerator:
             entities: List of SQLModel classes to generate schema for.
             query_description: Optional custom description for Query type.
             mutation_description: Optional custom description for Mutation type.
+            loader_registry: Optional ErManager / LoaderRegistry for relationship
+                introspection (pagination arguments and Result types).
         """
         self.entities = entities
         self._entity_names = {e.__name__ for e in entities}
@@ -131,6 +134,15 @@ class SDLGenerator:
         self._query_description = query_description
         self._mutation_description = mutation_description
         self._loader_registry: Any = None
+        self._fed_order_enums: dict[str, Any] = {}
+        self._fed_order_field_name: dict[tuple[str, str], str] = {}
+        self._set_loader_registry(loader_registry)
+
+    def _set_loader_registry(self, loader_registry: Any | None) -> None:
+        self._loader_registry = loader_registry
+        self._fed_order_enums, self._fed_order_field_name = (
+            federation_order_enum_layout(loader_registry, self.entities)
+        )
 
     def generate(
         self,
@@ -141,16 +153,13 @@ class SDLGenerator:
 
         Args:
             include_mutations: If True, includes Mutation type in SDL. Default is True.
-            loader_registry: ErManager for relationship introspection (required
-                when any relationship is paginated).
+            loader_registry: ErManager for relationship introspection (overrides
+                the construction-time registry when provided).
         """
-        self._loader_registry = loader_registry
-        # Mounter-side federation order enums + per-field enum names (specs/014).
-        # Computed once so SDL and the (separate) introspection generator, which
-        # call the same helper, expose identical order/direction parameters.
-        self._fed_order_enums, self._fed_order_field_name = (
-            federation_order_enum_layout(loader_registry, self.entities)
-        )
+        if loader_registry is not None:
+            self._set_loader_registry(loader_registry)
+        elif self._loader_registry is None:
+            self._set_loader_registry(None)
 
         parts = []
 
@@ -814,10 +823,17 @@ class SDLGenerator:
         if not entity:
             return visited
 
-        # Recursively collect from entity's fields
-        hints = get_type_hints(entity)
+        # Recursively collect from entity's fields and registered relationships
+        try:
+            hints = get_type_hints(entity)
+        except Exception:
+            hints = {}
         for field_hint in hints.values():
             visited = self._collect_related_entities(field_hint, visited)
+
+        if self._loader_registry is not None:
+            for rel_info in self._loader_registry.get_relationships(entity).values():
+                visited = self._collect_related_entities(rel_info.target_entity, visited)
 
         return visited
 
@@ -910,10 +926,29 @@ class SDLGenerator:
         # Generate related types
         if related_entities:
             type_parts = []
-            for entity_name in sorted(related_entities):
-                related_entity = self._entity_map.get(entity_name)
+            pag_result_names: set[str] = set()
+            for ent_name in sorted(related_entities):
+                related_entity = self._entity_map.get(ent_name)
                 if related_entity:
                     type_parts.append(self._generate_type(related_entity))
+                    if self._loader_registry is not None:
+                        for rel_info in self._loader_registry.get_relationships(
+                            related_entity
+                        ).values():
+                            if is_active_paginated_relationship(rel_info):
+                                target_name = rel_info.target_entity.__name__
+                                pag_result_names.add(target_name)
+            if pag_result_names:
+                type_parts.append(
+                    "type Pagination {\n  has_more: Boolean!\n  total_count: Int\n}"
+                )
+                for target_name in sorted(pag_result_names):
+                    type_parts.append(
+                        f"type {target_name}Result {{\n"
+                        f"  items: [{target_name}!]!\n"
+                        f"  pagination: Pagination!\n"
+                        f"}}"
+                    )
             if type_parts:
                 parts.append("# Related Types\n" + "\n\n".join(type_parts))
 

@@ -1094,11 +1094,11 @@ class TestGraphQLEndToEnd:
         )
         # 2026-11 契约：comments 系列声明了 order_by → 分页字段（量意图
         # 强制），条件过滤语义不变，仅形态改为 {items, pagination}。
+        alice_id = cond_db["alice_id"]
         result = await handler.execute(
-            "{ CondUser { by_id(id: %d) { name"
+            f"{{ CondUser {{ by_id(id: {alice_id}) {{ name"
             " active_comments(fetchAll: true) { items { body } }"
             " comments(fetchAll: true) { items { body } } } } }"
-            % cond_db["alice_id"]
         )
         assert not result.get("errors"), result
         node = result["data"]["CondUser"]["by_id"]

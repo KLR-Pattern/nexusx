@@ -311,7 +311,8 @@ class TestRouterConfig:
     def test_returns_api_router(self):
         from fastapi import APIRouter
 
-        router = create_use_case_jsonrpc_router(UseCaseAppConfig(name="test", services=[UserService]))
+        cfg = UseCaseAppConfig(name="test", services=[UserService])
+        router = create_use_case_jsonrpc_router(cfg)
         assert isinstance(router, APIRouter)
 
     def test_custom_path(self):

@@ -1,31 +1,19 @@
 """A federated sub-tree fetched through the Resolver (Core API) must be able to
-contain a member-side paginated relationship.
-
-Entity-first GraphQL passes the client's selection — with its arguments and its
-``{items pagination}`` wrapper — straight through to the member. The Resolver
-path builds the nested selection itself (``Resolver._build_nested_selection``)
-and today builds a flat, argument-less tree, so a member relationship that is
-paginated (any list with ``order_by`` — the common setup) is rendered as a plain
-field set and the member rejects the whole sub-tree.
+contain a member-side paginated relationship (#165 / #168 A2).
 
 Contract pinned here:
 
 * the nested selection for a paginated relationship carries the
   ``{items pagination}`` wrapper, and the volume intent comes from the DTO
-  field's ``Annotated[list[X], Paged(...)]`` — the declaration channel the Core
-  API already uses for local pagination;
+  field's ``Annotated[list[X], Paged(...)]``;
 * with no ``Paged`` on such a field the mounter fails with its own clear error
   instead of sending a query the member must reject;
 * a member-side batch root reports a missing volume intent as
   ``PAGINATION_INTENT_REQUIRED`` like every other path, not as ``RESOLVER_ERROR``.
-
-Topology: catalog mounts ``fsreviews``; ``FspProduct.reviews`` is a plain
-``RemoteRelationship`` (member ``by_product_id_in``); on the member,
-``FspReview.comments`` is a local paginated relationship. The entity-first path
-over the same topology is covered by ``test_federation_nested_local_pagination``.
 """
 
 import re
+from types import SimpleNamespace
 from typing import Annotated, Optional
 
 import httpx
@@ -139,11 +127,6 @@ def _engine():
     return create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
 
 
-# Module-scoped on purpose: ``add_standard_queries`` attaches the generated roots
-# to the ENTITY CLASS once (``hasattr`` guard) with the first handler's session
-# factory captured in the closure — a second handler over the same entities in a
-# later test would silently query the first handler's (disposed) engine. One
-# fixture instance keeps the member's roots bound to a live engine.
 @pytest_asyncio.fixture(scope="module")
 async def federation():
     cat_engine, rev_engine = _engine(), _engine()
@@ -180,8 +163,6 @@ async def federation():
     transport = GraphQLTransport(client=client)
     await catalog_handler.er.initialize(transport=transport)
 
-    from types import SimpleNamespace
-
     yield SimpleNamespace(er=catalog_handler.er, reviews_handler=reviews_handler)
     await client.aclose()
     await cat_engine.dispose()
@@ -193,13 +174,6 @@ async def federation():
 # ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(
-
-
-    strict=True, reason="#168 A2 / #165 — nested selection has no pagination channel"
-
-
-)
 class TestNestedSelection:
     def _resolver(self):
         er = ErManager(
@@ -234,24 +208,19 @@ class TestNestedSelection:
 # ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(
-
-
-    strict=True, reason="#168 A2 / #165 — Resolver path vs member-side paginated relationship"
-
-
-)
 class TestResolverPath:
     async def test_traverses_a_member_side_paginated_relationship(self, federation):
         Resolver = federation.er.create_resolver()
         resolved = await Resolver().resolve([FspProductDTO(id=1, name="P1")])
+        assert resolved[0].reviews is not None
         review = resolved[0].reviews[0]
+        assert review.comments is not None
         # Paged(limit=2) over five comments, in the member's declared order.
         assert [c.text for c in review.comments] == ["C1", "C2"]
 
     async def test_paginated_remote_field_without_paged_fails_on_the_mounter(self, federation):
         Resolver = federation.er.create_resolver()
-        with pytest.raises(Exception) as info:
+        with pytest.raises(ValueError) as info:
             await Resolver().resolve([FspProductDTOUnpaged(id=1, name="P1")])
         assert not isinstance(info.value, RemoteQueryError), (
             "the mounter must reject an intent-less paginated remote field itself; "
@@ -260,13 +229,6 @@ class TestResolverPath:
         assert re.search(r"paged|limit|fetchAll|intent", str(info.value), re.I), str(info.value)
 
 
-@pytest.mark.xfail(
-
-
-    strict=True, reason="#168 A2 / #165 — member batch roots skip pagination-intent validation"
-
-
-)
 class TestMemberSideBatchRoot:
     async def test_missing_volume_intent_is_reported_with_its_own_code(self, federation):
         res = await federation.reviews_handler.execute(

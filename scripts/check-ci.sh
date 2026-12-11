@@ -2,7 +2,7 @@
 set -euo pipefail
 
 uv sync --all-extras
-uv run ruff check src/
+uv run ruff check src/ tests/
 ./scripts/check-mypy.sh
 uv run pytest tests/ -v
 

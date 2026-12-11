@@ -8,7 +8,7 @@ from sqlmodel import Field, SQLModel, select
 
 from nexusx.decorator import mutation, query
 from nexusx.execution.query_executor import QueryExecutor
-from nexusx.loader.pagination import KeyedPaginatedPackage
+from nexusx.loader.pagination import KeyedPaginatedPackage, Pagination
 from nexusx.loader.registry import ErManager
 from nexusx.loader.scope import ResolveScope
 from nexusx.query_parser import FieldSelection, QueryParser
@@ -87,8 +87,12 @@ class TestResolveResultFederationBranching:
             },
         )
         rows = [
-            KeyedPaginatedPackage(items=[{"k": 1}], pagination={"has_more": False}),
-            KeyedPaginatedPackage(items=[{"k": 2}], pagination={"has_more": False}),
+            KeyedPaginatedPackage(
+                fk_field="id", items=[{"k": 1}], pagination=Pagination(has_more=False)
+            ),
+            KeyedPaginatedPackage(
+                fk_field="id", items=[{"k": 2}], pagination=Pagination(has_more=False)
+            ),
         ]
 
         # Not a pagination root → rows go through verbatim. Before the fix this
@@ -115,8 +119,12 @@ class TestResolveResultFederationBranching:
             },
         )
         rows = [
-            KeyedPaginatedPackage(items=[{"k": 1}], pagination={"has_more": False}),
-            KeyedPaginatedPackage(items=[{"k": 2}], pagination={"has_more": False}),
+            KeyedPaginatedPackage(
+                fk_field="id", items=[{"k": 1}], pagination=Pagination(has_more=False)
+            ),
+            KeyedPaginatedPackage(
+                fk_field="id", items=[{"k": 2}], pagination=Pagination(has_more=False)
+            ),
         ]
 
         # Pagination root → BFS recurses into the flattened items only.
@@ -975,6 +983,7 @@ class TestAliasQuerySemantics:
             document, None, None, parsed, query_methods,
             {}, [FixtureUser],
         )
+        assert "errors" not in result
         assert _AliasStats.calls == ["probe:s", "probe:s"]
 
     @pytest.mark.asyncio

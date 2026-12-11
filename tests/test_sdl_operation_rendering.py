@@ -1,16 +1,12 @@
-"""``SDLGenerator.generate_operation_sdl`` renders the same schema as ``generate``.
+"""``SDLGenerator.generate_operation_sdl`` renders the same schema as ``generate`` (#168 D2).
 
-It is the third render path (MCP ``get_query_schema``), but it reads instance
-state that only ``generate()`` assigns (``_loader_registry``,
-``_fed_order_field_name``) and takes no registry at construction. On a fresh
-generator a paginated relationship therefore renders as a flat list with no
-volume arguments — an agent reading the operation SDL cannot tell the field is
-paginated, and a query built from it is rejected by the executor.
+It is the third render path (MCP ``get_query_schema``), taking ``loader_registry``
+at construction so paginated relationships render with volume arguments and
+Result types without requiring a prior ``generate()`` call.
 """
 
 from typing import Optional
 
-import pytest
 from sqlmodel import Field, Relationship, SQLModel
 
 from nexusx import ErManager, query
@@ -48,19 +44,12 @@ class SdlUser(SdlBase, table=True):
 SdlBase.model_rebuild()
 
 
-@pytest.mark.xfail(
-
-
-    strict=True, reason="#168 D2 — generate_operation_sdl depends on state set only by generate()"
-
-
-)
 def test_operation_sdl_renders_pagination_without_a_prior_generate_call():
     er = ErManager(
         entities=[SdlUser, SdlPost], session_factory=get_test_session_factory(),
     )
-    # The registry is a construction input, not a side effect of generate().
     generator = SDLGenerator([SdlUser, SdlPost], loader_registry=er)
     sdl = generator.generate_operation_sdl("SdlUser", "get_all", "Query")
+    assert sdl is not None
     assert "posts(limit: Int" in sdl, sdl
     assert "SdlPostResult!" in sdl, sdl

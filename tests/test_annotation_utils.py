@@ -163,7 +163,7 @@ CORE_TYPES = {
     "int": [int], "str": [str], "none": [], "list_int": [int],
     "list_str_none": [str], "opt_list_x": [X], "list_opt_x": [X],
     "x_bar_none": [X], "opt_x": [X], "ann_x": [X], "ann_opt_list_x": [X],
-    "mapped_list_x": [], "mapped_x": [], "int_str_none": [int, str],
+    "mapped_list_x": [X], "mapped_x": [X], "int_str_none": [int, str],
     "bare_list": [list], "fwd": [], "lit": [], "dict_si": [], "tup": [],
     "union_int_str": [int, str],
 }
@@ -202,21 +202,19 @@ class TestCoreTypesAndClasses:
         assert au.unwrap_func("not-callable") == "not-callable"
 
 
-@pytest.mark.xfail(
-
-
-    strict=True, reason="#168 C1 — annotation_utils helpers disagree about Mapped[...]"
-
-
-)
 class TestOnePredicatePerConcept:
     """The leaf module exists to end drift between unwrapping copies (R1), so
     its own helpers must not disagree. ``is_list_annotation`` already looks
     through ``Mapped[list[X]]``; ``core_types`` — the "which classes does this
-    annotation reach" helper — does not, which makes the two answer differently
-    about the same SQLAlchemy annotation (#166 C1)."""
+    annotation reach" helper — does too (#168 C1)."""
 
     def test_core_types_sees_through_mapped_like_is_list_annotation_does(self):
         assert au.is_list_annotation(Mapped[list[X]]) is True
         assert au.core_types(Mapped[list[X]]) == [X]
         assert au.core_types(Mapped[X]) == [X]
+
+    def test_iter_annotation_metadata_sees_through_outer_optional(self):
+        assert au.iter_annotation_metadata(Annotated[X, "m"] | None) == ("m",)
+        assert au.iter_annotation_metadata(Optional[Annotated[list[X], "p"]]) == ("p",)  # noqa: UP045
+        assert au.iter_annotation_metadata(Annotated[X | None, "m"]) == ("m",)
+        assert au.iter_annotation_metadata(X | None) == ()

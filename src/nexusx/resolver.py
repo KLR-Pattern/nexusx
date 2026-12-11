@@ -26,8 +26,8 @@ Usage:
             return loader.load(self.author_id)
 
     er = ErManager(base=SQLModel, session_factory=session_factory)
-    resolver = er.create_resolver()
-    result = await resolver.resolve([
+    ResolverCls = er.create_resolver()
+    result = await ResolverCls().resolve([
         PostSummary.model_validate(p) for p in posts
     ])
 """
@@ -54,8 +54,9 @@ from nexusx.context import (
     scan_expose_fields,
     scan_send_to_fields,
 )
-from nexusx.loader.pagination import PageArgs, PageLoadCommand, PaginatedPackage
+from nexusx.loader.pagination import PageArgs, Paged, PageLoadCommand, PaginatedPackage
 from nexusx.loader.registry import (
+    CustomRelationship,
     LocalRelationship,
     RemoteCoalescedRelationship,
     RemotePagedRelationship,
@@ -383,10 +384,14 @@ _class_meta_cache: weakref.WeakKeyDictionary[type, _ClassMeta] = weakref.WeakKey
 # a class-keyed cache let the FIRST registry's answer poison the second. Each
 # registry gets its own bucket, held weakly so it dies with the registry;
 # ``registry=None`` shares one bucket.
+class _NoRegistry:
+    """Weak-referenceable sentinel so ``registry=None`` shares one cache bucket (#168 B4)."""
+
+
 _registry_caches: weakref.WeakKeyDictionary[Any, dict[str, dict[Any, Any]]] = (
     weakref.WeakKeyDictionary()
 )
-_NO_REGISTRY: Any = object()
+_NO_REGISTRY: Any = _NoRegistry()
 
 
 def _registry_cache(registry: Any, name: str) -> dict[Any, Any] | None:
@@ -406,6 +411,8 @@ def _clear_resolver_caches() -> None:
     """Clear all resolver-level caches. For testing only."""
     _class_meta_cache.clear()
     _registry_caches.clear()
+    Resolver._dto_cls_cache.clear()
+    Resolver._dto_fields_cache.clear()
 
 
 def _get_class_meta(kls: type) -> _ClassMeta:
@@ -448,7 +455,7 @@ def _compute_should_traverse(kls: type, registry: Any = None) -> bool:
     # Check own configuration
     if (meta.resolve_methods or meta.post_methods or meta.collector_instances
             or meta.post_default_handler is not None
-            or scan_expose_fields(kls) or scan_send_to_fields(kls)):
+            or meta.expose_map or meta.send_to_map):
         return True
 
     # Check descendants
@@ -796,7 +803,12 @@ class Resolver:
                 continue
 
             rel_name = field_name
-            for metadata in field_info.metadata:
+            meta_items = (
+                tuple(field_info.metadata)
+                if field_info.metadata
+                else annotation_utils.iter_annotation_metadata(field_info.annotation)
+            )
+            for metadata in meta_items:
                 if isinstance(metadata, AutoLoadInfo):
                     rel_name = metadata.origin or field_name
                     break
@@ -850,7 +862,10 @@ class Resolver:
         ``_MISSING`` distinguishes "not computed" from "computed to None".
         """
         anno = field_info.annotation
-        cached = self._dto_cls_cache.get(anno, _MISSING)
+        try:
+            cached = self._dto_cls_cache.get(anno, _MISSING)
+        except TypeError:
+            return self._do_extract_dto_cls(anno)
         if cached is not _MISSING:
             return cached
 
@@ -891,19 +906,22 @@ class Resolver:
         if isinstance(anno, str):
             return None
 
-        # Unwrap Annotated[X, ...] → X
+        # Peel Annotated and Optional in either nesting order:
+        # ``Annotated[list[X] | None, ...]`` and ``Annotated[list[X], ...] | None``.
         anno = annotation_utils.strip_annotated(anno)
-
-        # Unwrap Optional / Union[X, None] → X when exactly one non-None arm
-        # (a real union stays and falls through to ``None`` below).
         anno = annotation_utils.unwrap_optional_strict(anno)
+        anno = annotation_utils.strip_annotated(anno)
 
         # Unwrap list[X] → X, remember cardinality
         is_list = annotation_utils.is_list(anno)
         if is_list:
             args = get_args(anno)
             if args:
-                anno = args[0]
+                anno = annotation_utils.strip_annotated(
+                    annotation_utils.unwrap_optional_strict(
+                        annotation_utils.strip_annotated(args[0])
+                    )
+                )
 
         if isinstance(anno, type) and issubclass(anno, BaseModel):
             return anno, is_list
@@ -914,15 +932,15 @@ class Resolver:
         """True if a non-DTO scalar field still matches a custom relationship.
 
         Used when the field type is a primitive (e.g. ``list[int]``, ``str``)
-        rather than a BaseModel DTO, but the relationship is a CUSTOM
+        rather than a BaseModel DTO, but the relationship is a custom
         ``Relationship`` whose raw ``target`` equals that primitive type.
         """
         from nexusx.utils.type_compat import is_compatible_type
 
-        if not isinstance(rel_info, LocalRelationship) or rel_info.direction != "CUSTOM":
+        if not isinstance(rel_info, CustomRelationship):
             return False
         raw_target = (
-            list[rel_info.target_entity] if rel_info.is_list else rel_info.target_entity
+            list[rel_info.target_entity] if rel_info.is_list else rel_info.target_entity  # type: ignore[valid-type]
         )
         return is_compatible_type(field_info.annotation, raw_target)
 
@@ -961,15 +979,17 @@ class Resolver:
         # in API responses. If the DTO field type doesn't allow None,
         # Pydantic validation will raise — which is the correct signal
         # that the schema needs Optional[...].
-        kwargs = {f: getattr(orm_instance, f, None) for f in subset_fields}
+        is_dict_source = isinstance(orm_instance, dict)
+        kwargs = {
+            f: (orm_instance.get(f) if is_dict_source else getattr(orm_instance, f, None))
+            for f in subset_fields
+        }
         # Pass through nested relationship fields declared on the DTO but not in
         # __subset_fields__ (e.g. ``comments: list[CommentDTO]`` on a ReviewDTO
         # whose __subset__ is Review's scalars). Only for materialized (β-fetch)
         # sources — those carry the nested data already. For SQLModel sources the
         # Resolver loads each relationship via its own loader, so touching a
         # nested attr here would trigger a detached lazy-load.
-        from sqlmodel import SQLModel
-
         if not isinstance(orm_instance, SQLModel):
             for fname, fi in dto_cls.model_fields.items():
                 if fname in subset_fields or fname in kwargs:
@@ -978,11 +998,24 @@ class Resolver:
                 if extracted is None:
                     continue
                 nested_dto, nested_is_list = extracted
-                raw = getattr(orm_instance, fname, None)
+                raw = (
+                    orm_instance.get(fname)
+                    if is_dict_source
+                    else getattr(orm_instance, fname, None)
+                )
                 if raw is None:
                     kwargs[fname] = [] if nested_is_list else None
                 elif nested_is_list:
-                    kwargs[fname] = [cls._orm_to_dto(item, nested_dto) for item in raw]
+                    # Member-side paginated relationships arrive as a
+                    # ``{items, pagination}`` package (dict or PaginatedPackage)
+                    # inside the coalesced β payload; unwrap ``items`` (#165).
+                    if isinstance(raw, PaginatedPackage):
+                        raw_items = raw.items
+                    elif isinstance(raw, dict) and isinstance(raw.get("items"), list):
+                        raw_items = raw["items"]
+                    else:
+                        raw_items = raw
+                    kwargs[fname] = [cls._orm_to_dto(item, nested_dto) for item in raw_items]
                 else:
                     kwargs[fname] = cls._orm_to_dto(raw, nested_dto)
         # Pydantic can leave DTO classes with unresolved forward refs when
@@ -1355,11 +1388,46 @@ class Resolver:
             cache[node_type] = result
         return result
 
+    @staticmethod
+    def _wrap_paginated_nested_selection(
+        rel_name: str,
+        items_sel: FieldSelection,
+        paged: Paged | None,
+        *,
+        require_intent: bool,
+    ) -> FieldSelection:
+        """Wrap an entity field selection in ``{items pagination}`` with volume args (#165)."""
+        from nexusx.federation.remote_loader import paged_wire_params
+
+        if require_intent and (
+            paged is None or (paged.limit is None and not paged.fetch_all)
+        ):
+            raise ValueError(
+                f"Field {rel_name!r}: pagination intent is required on a "
+                "paginated remote relationship — annotate the DTO field with "
+                "`Annotated[list[...], Paged(limit=...)]` or "
+                "`Paged(fetch_all=True)`; there is no default page size"
+            )
+        args = paged_wire_params(paged) if paged is not None else {}
+        return FieldSelection(
+            name=rel_name,
+            arguments=args,
+            sub_fields={
+                "items": FieldSelection(name="items", sub_fields=items_sel.sub_fields),
+                "pagination": FieldSelection(
+                    name="pagination",
+                    sub_fields={"has_more": FieldSelection(name="has_more")},
+                ),
+            },
+        )
+
     def _build_nested_selection(
         self,
         target_cls: type[BaseModel],
         dto_cls: type[BaseModel] | None = None,
         visited: set[type] | None = None,
+        *,
+        enforce_pagination_intent: bool = False,
     ) -> Any:
         """Build a nested ``FieldSelection`` for a federated sub-tree rooted at
         ``target_cls`` — the shape ``fetch_remote_subtree`` sends to the owning
@@ -1371,12 +1439,15 @@ class Resolver:
         ``target_cls``'s full reachable graph is used. ``visited`` guards cycles
         (re-entry → scalar-only leaf, preserving the field name without looping).
         """
-        from nexusx.query_parser import FieldSelection
-
         if visited is None:
             visited = set()
         shape_cls = dto_cls if dto_cls is not None else target_cls
         sub_fields: dict[str, Any] = {}
+        paged_fields: dict[str, Paged] = (
+            getattr(dto_cls, "__paged_fields__", None) or {}
+            if dto_cls is not None
+            else {}
+        )
 
         # Look up relationships on target_cls (this Resolver's registered type,
         # i.e. rel_info.target_entity) — NOT the DTO's subset source. When
@@ -1393,15 +1464,35 @@ class Resolver:
 
         for fname, fi in shape_cls.model_fields.items():
             rel_info = entity_rels.get(fname)
-            if rel_info is None or not recurse:
-                # Scalar leaf (or cycle stop — keep the name, don't descend).
+            if rel_info is None:
                 sub_fields[fname] = FieldSelection(name=fname)
                 continue
-            sub_fields[fname] = self._build_nested_selection(
+            if not recurse:
+                # Cycle stop: skip relationship sub-trees (selecting a relationship
+                # as a bare scalar leaf is rejected by the member's GraphQL validator).
+                continue
+            child_dto = self._extract_dto_cls(fi)
+            child_sel = self._build_nested_selection(
                 rel_info.target_entity,
-                dto_cls=self._extract_dto_cls(fi),
+                dto_cls=child_dto,
                 visited=visited,
+                enforce_pagination_intent=enforce_pagination_intent,
             )
+            if rel_info.is_paginated:
+                field_paged = paged_fields.get(fname)
+                if field_paged is None:
+                    for meta in annotation_utils.iter_annotation_metadata(fi.annotation):
+                        if isinstance(meta, Paged):
+                            field_paged = meta
+                            break
+                sub_fields[fname] = self._wrap_paginated_nested_selection(
+                    fname,
+                    child_sel,
+                    field_paged,
+                    require_intent=enforce_pagination_intent,
+                )
+            else:
+                sub_fields[fname] = child_sel
 
         # Materialized type with no DTO: also include ErManager rels not present
         # as model_fields, so the member resolves those edges too.
@@ -1409,9 +1500,21 @@ class Resolver:
             for rname, rinfo in entity_rels.items():
                 if rname in shape_cls.model_fields:
                     continue
-                sub_fields[rname] = self._build_nested_selection(
-                    rinfo.target_entity, dto_cls=None, visited=visited,
+                child_sel = self._build_nested_selection(
+                    rinfo.target_entity,
+                    dto_cls=None,
+                    visited=visited,
+                    enforce_pagination_intent=enforce_pagination_intent,
                 )
+                if rinfo.is_paginated:
+                    sub_fields[rname] = self._wrap_paginated_nested_selection(
+                        rname,
+                        child_sel,
+                        None,
+                        require_intent=enforce_pagination_intent,
+                    )
+                else:
+                    sub_fields[rname] = child_sel
 
         return FieldSelection(name=target_cls.__name__, sub_fields=sub_fields)
 
@@ -1661,9 +1764,7 @@ class Resolver:
             first_dto = entries[0][5]
             first_rel = entries[0][3]
 
-            is_custom = (
-                isinstance(first_rel, LocalRelationship) and first_rel.direction == "CUSTOM"
-            )
+            is_custom = isinstance(first_rel, CustomRelationship)
             is_list = first_rel.is_list
             fk_field = first_rel.fk_field
             # A non-coalesced service-boundary rel: fetch the whole sub-tree via
@@ -1685,14 +1786,43 @@ class Resolver:
             if not valid_entries:
                 continue
 
+            paged_default = getattr(type(first_node), "__paged_fields__", {}).get(
+                group_field_name
+            )
+
             if is_remote_entry:
-                selection = self._build_nested_selection(
-                    target_cls=first_rel.target_entity, dto_cls=first_dto,
+                inner_sel = self._build_nested_selection(
+                    target_cls=first_rel.target_entity,
+                    dto_cls=first_dto,
+                    enforce_pagination_intent=True,
                 )
-                results = await _dispatch_beta_remote(
-                    self._scope, self._registry, first_rel,
-                    [ve[1] for ve in valid_entries], selection,
+                use_remote_paged = (
+                    isinstance(first_rel, RemotePagedRelationship)
+                    and paged_default is not None
                 )
+                if use_remote_paged:
+                    selection = FieldSelection(
+                        name=first_rel.name,
+                        sub_fields={
+                            "items": FieldSelection(
+                                name="items", sub_fields=inner_sel.sub_fields,
+                            ),
+                            "pagination": FieldSelection(
+                                name="pagination",
+                                sub_fields={"has_more": FieldSelection(name="has_more")},
+                            ),
+                        },
+                    )
+                    results = await _dispatch_beta_remote(
+                        self._scope, self._registry, first_rel,
+                        [ve[1] for ve in valid_entries], selection,
+                        paged=True, page_params=paged_default,
+                    )
+                else:
+                    results = await _dispatch_beta_remote(
+                        self._scope, self._registry, first_rel,
+                        [ve[1] for ve in valid_entries], inner_sel,
+                    )
             else:
                 projection_dtos = relationship_dtos.get((node_type, rel_name), set())
                 type_key = frozenset(
@@ -1700,14 +1830,6 @@ class Resolver:
                     for dto_cls in projection_dtos
                     for field_name in (generate_type_key_from_dto(dto_cls) or ())
                 ) or None
-                # Paged default (field Annotated metadata) is fixed — caller
-                # context no longer overrides it (declarative pagination; runtime
-                # input lives on the UseCase method signature). per-params split
-                # (params_key) keeps different field defaults in different batches
-                # (aiodataloader: one instance = one batch).
-                paged_default = getattr(type(first_node), "__paged_fields__", {}).get(
-                    group_field_name
-                )
                 merged = paged_default
                 first_page_loader = (
                     first_rel.page_loader if isinstance(first_rel, LocalRelationship) else None

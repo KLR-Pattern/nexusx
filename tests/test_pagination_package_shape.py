@@ -1,12 +1,10 @@
 """``PaginatedPackage`` has one shape, whatever produced it.
 
 A page is ``PaginatedPackage(items, pagination)`` and ``pagination`` is a
-``Pagination`` model — that is what the local page loaders and the
-``page_by_<key>_in`` roots return. The federation page loaders still put a bare
-``dict`` there, so every consumer duck-types (``hasattr(pagination,
-"model_dump")``, ``coerce_to_dict(...)``). These tests pin the single-shape
-contract and two "illegal states" around it: a keyed package always knows its
-join key, and a page command never carries an unknown sort direction.
+``Pagination`` model — across local page loaders, ``page_by_<key>_in`` roots, and
+federation page loaders (#168 A3). These tests pin the single-shape contract and
+two illegal states around it: a keyed package always knows its join key, and a
+page command never carries an unknown sort direction.
 """
 
 import pytest
@@ -89,7 +87,6 @@ class TestPaginationModelEverywhere:
         assert all(isinstance(p, PaginatedPackage) for p in packages)
         assert all(isinstance(p.pagination, Pagination) for p in packages)
 
-    @pytest.mark.xfail(strict=True, reason="#168 A3 — federation page loader returns a dict")
     async def test_federation_page_loader_returns_a_pagination_model(self):
         loader_cls = create_paginated_remote_loader(
             typename="PagReview", join_remote="product_id", endpoint="http://test",
@@ -104,16 +101,13 @@ class TestPaginationModelEverywhere:
         assert isinstance(results[0].pagination, Pagination)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#168 A3 — keyed package without a key / unknown direction accepted"
-)
 class TestIllegalStatesAroundThePackage:
     def test_keyed_package_always_knows_its_join_key(self):
         with pytest.raises(TypeError):
-            KeyedPaginatedPackage(items=[], pagination=Pagination())  # no fk_field
+            KeyedPaginatedPackage(items=[], pagination=Pagination())  # type: ignore[call-arg]
 
     def test_page_command_rejects_an_unknown_sort_direction(self):
         with pytest.raises(ValueError):
             PageLoadCommand(
-                fk_value=1, page_args=PageArgs(limit=1), direction="sideways",
+                fk_value=1, page_args=PageArgs(limit=1), direction="sideways",  # type: ignore[arg-type]
             )

@@ -375,12 +375,15 @@ class QueryExecutor:
                 # Validate the selection against the entity BEFORE executing:
                 # an unknown field must surface as a GraphQL-style error here,
                 # not be silently dropped at serialization (empty-object rows).
-                if not is_federation_batch_root and not self._validate_method_selection(
+                # ``by_<key>_in`` batch roots allow unknown fields (mounter DTO
+                # computed fields), while still validating pagination intent (#165).
+                if not self._validate_method_selection(
                     entity,
                     field_sel,
                     [group_key, response_key],
                     pag_root=pag_root,
                     errors=errors,
+                    allow_unknown_fields=is_federation_batch_root,
                 ):
                     continue
 
@@ -525,6 +528,7 @@ class QueryExecutor:
         *,
         pag_root: Any | None,
         errors: list[dict[str, Any]],
+        allow_unknown_fields: bool = False,
     ) -> bool:
         """Validate a method's field selection against its entity.
 
@@ -552,7 +556,13 @@ class QueryExecutor:
             return False
 
         if pag_root is None:
-            return self._validate_entity_fields(entity, field_sel, path, errors)
+            return self._validate_entity_fields(
+                entity,
+                field_sel,
+                path,
+                errors,
+                allow_unknown_fields=allow_unknown_fields,
+            )
 
         return self._validate_paginated_package(
             entity,
@@ -561,6 +571,7 @@ class QueryExecutor:
             errors,
             type_label=pag_root.package_name,
             extra_keys=frozenset({pag_root.fk_field}),
+            allow_unknown_fields=allow_unknown_fields,
         )
 
     def _validate_paginated_package(
@@ -572,6 +583,7 @@ class QueryExecutor:
         *,
         type_label: str,
         extra_keys: frozenset[str] = frozenset(),
+        allow_unknown_fields: bool = False,
     ) -> bool:
         """Validate a paginated package selection at one level.
 
@@ -600,7 +612,11 @@ class QueryExecutor:
                 if child and child.sub_fields:
                     ok = (
                         self._validate_entity_fields(
-                            entity, child, [*path, "items"], errors
+                            entity,
+                            child,
+                            [*path, "items"],
+                            errors,
+                            allow_unknown_fields=allow_unknown_fields,
                         )
                         and ok
                     )
@@ -624,6 +640,8 @@ class QueryExecutor:
         sel: FieldSelection,
         path: list[str],
         errors: list[dict[str, Any]],
+        *,
+        allow_unknown_fields: bool = False,
     ) -> bool:
         """Validate field names at one entity level; recurse into relationships.
 
@@ -646,6 +664,8 @@ class QueryExecutor:
 
             target, rel_info = self._relation_target(entity, fname, fed_ns)
             if target is None:
+                if allow_unknown_fields:
+                    continue
                 errors.append(
                     {
                         "message": (
@@ -671,13 +691,18 @@ class QueryExecutor:
                         [*path, fname],
                         errors,
                         type_label=f"{target.__name__}Result",
+                        allow_unknown_fields=allow_unknown_fields,
                     )
                     and ok
                 )
             else:
                 ok = (
                     self._validate_entity_fields(
-                        target, sub, [*path, fname], errors
+                        target,
+                        sub,
+                        [*path, fname],
+                        errors,
+                        allow_unknown_fields=allow_unknown_fields,
                     )
                     and ok
                 )
@@ -975,7 +1000,7 @@ class QueryExecutor:
 
     def _serialize_paginated_package(
         self,
-        pkg: dict[str, Any],
+        pkg: PaginatedPackage,
         entity: type[SQLModel],
         field_sel: FieldSelection | None,
     ) -> dict[str, Any]:
@@ -1001,16 +1026,21 @@ class QueryExecutor:
         if pag_field is not None:
             pag_sub = getattr(pag_field, "sub_fields", None) or {}
             pagination = pkg.pagination
+            pag_dict: dict[str, Any]
             if pagination is None:
-                pagination = {}
+                pag_dict = {}
             elif hasattr(pagination, "model_dump"):
-                pagination = pagination.model_dump(mode="json")
+                pag_dict = pagination.model_dump(mode="json")
+            elif isinstance(pagination, dict):
+                pag_dict = pagination
+            else:
+                pag_dict = dict(pagination)
             if pag_sub:
                 result["pagination"] = {
-                    k: v for k, v in pagination.items() if k in pag_sub
+                    k: v for k, v in pag_dict.items() if k in pag_sub
                 }
             else:
-                result["pagination"] = pagination
+                result["pagination"] = pag_dict
         # Carry through the per-key fk field (KeyedPaginatedPackage only).
         if isinstance(pkg, KeyedPaginatedPackage) and pkg.fk_field in sub:
             result[pkg.fk_field] = pkg.fk_value
