@@ -12,7 +12,7 @@ import inspect
 import logging
 from typing import Any, get_type_hints
 
-from nexusx.annotation_utils import map_annotation
+from nexusx.annotation_utils import map_annotation, unwrap_func
 
 USE_CASE_METHODS_ATTR = "__use_case_methods__"
 
@@ -34,7 +34,7 @@ def get_return_type(method: Any, *, include_extras: bool = False) -> Any:
     every class in the annotation by name against the method's module globals
     so consumers (voyager, REST router, JSONRPC) see the resolved class.
     """
-    func = method.__func__ if isinstance(method, classmethod) else method
+    func = unwrap_func(method)
     try:
         hints = get_type_hints(func, include_extras=include_extras)
     except Exception:
@@ -149,7 +149,7 @@ class BusinessMeta(type):
 def _unwrap_classmethod(value: Any) -> Any | None:
     """Unwrap a classmethod to get the underlying function, if any."""
     if isinstance(value, classmethod):
-        return value.__func__
+        return unwrap_func(value)
     return None
 
 

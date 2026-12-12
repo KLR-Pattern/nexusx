@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from pydantic import TypeAdapter
 from starlette.responses import JSONResponse
 
+from nexusx.annotation_utils import unwrap_func
 from nexusx.use_case.business import USE_CASE_METHODS_ATTR, get_return_type
 from nexusx.use_case.introspector import ServiceIntrospector
 from nexusx.use_case.manager import UseCaseManager
@@ -89,7 +90,7 @@ async def _execute_method(
         raise ValueError(f"Method '{method_name}' is a mutation and mutations are disabled")
 
     method = getattr(service_cls, method_name)
-    func = method.__func__ if isinstance(method, classmethod) else method
+    func = unwrap_func(method)
 
     # Coerce params
     kwargs = _coerce_kwargs(func, dict(params))
@@ -138,7 +139,7 @@ def _build_full_schema(config: UseCaseAppConfig) -> dict[str, Any]:
 
             description = meta.get("description", "") if isinstance(meta, dict) else ""
             method = getattr(service_cls, method_name)
-            func = method.__func__ if isinstance(method, classmethod) else method
+            func = unwrap_func(method)
 
             try:
                 hints = get_type_hints(func, include_extras=True)

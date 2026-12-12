@@ -232,7 +232,7 @@ def _get_namespace_annotations(namespace: dict[str, Any]) -> dict[str, Any]:
         return annotations
     annotate_func = namespace.get("__annotate_func__")
     if annotate_func is not None:
-        from annotationlib import Format
+        from annotationlib import Format  # type: ignore[import-not-found]
 
         try:
             return annotate_func(Format.VALUE) or {}
@@ -304,8 +304,6 @@ def _unwrap_annotation(anno: Any) -> type | None:
 
     # Base case: concrete type
     return anno if isinstance(anno, type) else None
-
-    return None
 
 
 def _validate_extra_field_types(
@@ -564,7 +562,7 @@ def _build_config_overrides(config: SubsetConfig) -> dict[str, Any]:
     )
 
     for fname, alias in expose_map.items():
-        extras = [ExposeAs(alias)]
+        extras: list[Any] = [ExposeAs(alias)]
         if fname in send_map:
             extras.append(SendTo(send_map[fname]))
         overrides[fname] = Annotated[(tuple, *extras)]  # type: ignore[misc]
@@ -599,17 +597,15 @@ def _annotation_remote_ref(anno: Any) -> Any:
     return _contains_remote_ref(anno)
 
 
-def _annotation_paged(anno: Any) -> Any:
-    """Return the ``Paged`` marker inside an ``Annotated`` annotation, or None.
+def _annotation_paged(anno: Any) -> Paged | None:
+    """Return the ``Paged`` marker inside an annotation, or None.
 
-    Detects ``Annotated[list[Target], Paged(...)]`` — Paged is carried as
+    Detects both ``Annotated[list[Target], Paged(...)]`` and outer-Optional
+    ``Annotated[list[Target], Paged(...)] | None`` — Paged is carried as
     Annotated metadata. Returns None for non-Annotated annotations or
     Annotated without a Paged marker.
     """
-    metadata = getattr(anno, "__metadata__", None)
-    if not metadata:
-        return None
-    for meta in metadata:
+    for meta in au.iter_annotation_metadata(anno):
         if isinstance(meta, Paged):
             return meta
     return None
@@ -971,8 +967,9 @@ class SubsetMeta(type):
                     resolved = eval(resolved, global_ns, namespace)  # noqa: S307
                 except NameError:
                     continue
-            if hasattr(resolved, "__metadata__"):
-                for meta in resolved.__metadata__:
+            meta_items = au.iter_annotation_metadata(resolved)
+            if meta_items:
+                for meta in meta_items:
                     existing_fi.metadata.append(meta)
                 field_definitions[fname] = (resolved, existing_fi)
 

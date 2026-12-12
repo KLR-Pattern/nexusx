@@ -10,6 +10,8 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from nexusx.loader.ordering import normalize_direction
+
 
 class Pagination(BaseModel):
     """Pagination metadata returned alongside items."""
@@ -106,7 +108,11 @@ class PageLoadCommand:
     fk_value: Any
     page_args: PageArgs
     order: str | None = None
-    direction: Any = None
+    direction: Literal["asc", "desc"] | None = None
+
+    def __post_init__(self) -> None:
+        normalized = normalize_direction(self.direction)
+        object.__setattr__(self, "direction", normalized)
 
 
 @dataclass(frozen=True)
@@ -182,6 +188,8 @@ class _PagedOverride:
         """
 
         def _clean(v: Any) -> Any:
+            if isinstance(v, bool):
+                return None
             if v is None or isinstance(v, (int, str)):
                 return v
             return None
@@ -189,7 +197,7 @@ class _PagedOverride:
         order = raw.get("order")
         direction = raw.get("direction")
         limit = raw.get("limit")
-        offset = raw.get("offset") if "offset" in raw else None
+        offset = raw.get("offset")
         fetch_all = raw.get("fetchAll")
         if fetch_all is None:
             fetch_all = raw.get("fetch_all")
@@ -282,10 +290,10 @@ class PaginatedPackage:
     """
 
     items: list[Any] = field(default_factory=list)
-    pagination: Any = None
+    pagination: Pagination = field(default_factory=Pagination)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class KeyedPaginatedPackage(PaginatedPackage):
     """Per-key package of a pagination root (``page_by_<key>_in``).
 
@@ -295,5 +303,9 @@ class KeyedPaginatedPackage(PaginatedPackage):
     reconstructs ``{fk_field: fk_value, items, pagination}``.
     """
 
-    fk_field: str = ""
+    fk_field: str
     fk_value: Any = None
+
+    def __post_init__(self) -> None:
+        if not self.fk_field:
+            raise ValueError("KeyedPaginatedPackage requires a non-empty fk_field")

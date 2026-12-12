@@ -50,9 +50,8 @@ class TestEntityFirst:
         assert "get_one(price: Decimal!): Decimal!" in sdl
 
     def test_introspection_lists_the_scalar(self, dec_handler: GraphQLHandler):
-        names = {
-            t["name"] for t in dec_handler.get_introspection_data()["types"] if t["kind"] == "SCALAR"
-        }
+        types = dec_handler.get_introspection_data()["types"]
+        names = {t["name"] for t in types if t["kind"] == "SCALAR"}
         assert "Decimal" in names
 
 

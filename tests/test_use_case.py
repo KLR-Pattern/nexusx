@@ -795,8 +795,8 @@ class TestTypeMappingSingleSource:
     def test_type_ref_renderer_is_public(self):
         from nexusx.use_case.compose_schema import TypeRef, type_ref_to_sdl
 
-        nested = TypeRef(kind="NON_NULL", name=None,
-                         of_type=TypeRef(kind="LIST", name=None,
-                                         of_type=TypeRef(kind="NON_NULL", name=None,
-                                                         of_type=TypeRef(kind="SCALAR", name="Int", of_type=None))))
+        scalar_int = TypeRef(kind="SCALAR", name="Int", of_type=None)
+        non_null_int = TypeRef(kind="NON_NULL", name=None, of_type=scalar_int)
+        list_int = TypeRef(kind="LIST", name=None, of_type=non_null_int)
+        nested = TypeRef(kind="NON_NULL", name=None, of_type=list_int)
         assert type_ref_to_sdl(nested) == "[Int!]!"
