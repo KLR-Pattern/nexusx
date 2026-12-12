@@ -624,13 +624,20 @@ def _create_dto_by_keys_in_query(
     dto_cls: type,
     base_entity: type[SQLModel],
     join_key: str,
-    resolver_cls: type,
+    er_manager: Any,
     session_factory: Any,
     page_orders_resolved: dict[str, Any] | None = None,
     default_order: str | None = None,
 ) -> Any:
     """Create a ``by_<join_key>_in(values) -> list[dict]`` DTO batch root."""
     subset_fields = list(getattr(dto_cls, "__subset_fields__", []) or [])
+    # Built on FIRST USE and reused. ``ErManager.create_resolver()`` freezes the
+    # registry by contract, and this function runs inside ``GraphQLHandler``
+    # construction (``add_dto_batch_roots``) — creating the class there froze
+    # the manager at construction time and made the previously legal
+    # ``handler = GraphQLHandler(...); handler.er.add_virtual_entities(...)``
+    # raise (#169 review). Lazy creation keeps "frozen after first request".
+    resolver_cls: type | None = None
 
     async def by_key_in(
         values: list[Any],
@@ -738,6 +745,9 @@ def _create_dto_by_keys_in_query(
             dto_cls(**{f: getattr(e, f, None) for f in subset_fields})
             for e in entities
         ]
+        nonlocal resolver_cls
+        if resolver_cls is None:
+            resolver_cls = er_manager.create_resolver()
         resolved = await resolver_cls().resolve(dtos)
         payload: list[dict[str, Any]] = []
         for dto in resolved:
@@ -762,7 +772,6 @@ def add_dto_batch_roots(er_manager: Any) -> None:
         return
 
     session_factory = er_manager.session_factory
-    resolver_cls = er_manager.create_resolver()
     batch_roots: dict[str, tuple[Any, str]] = {}
     for dto_cls in public_dtos:
         join_key = getattr(dto_cls, "__federation_join_key__", None)
@@ -798,7 +807,7 @@ def add_dto_batch_roots(er_manager: Any) -> None:
             default_order = cfg.default_order
         batch_roots[dto_cls.__name__] = (
             _create_dto_by_keys_in_query(
-                dto_cls, base_entity, join_key, resolver_cls, session_factory,
+                dto_cls, base_entity, join_key, er_manager, session_factory,
                 page_orders_resolved=page_orders_resolved,
                 default_order=default_order,
             ),

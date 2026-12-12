@@ -152,6 +152,28 @@ def _make_page_load_commands(
     ]
 
 
+def _has_volume_intent(paged: Any) -> bool:
+    """A declared ``Paged`` carrying ``limit`` or ``fetchAll`` — there is no
+    default page size (2026-11 contract)."""
+    return paged is not None and (paged.limit is not None or bool(paged.fetch_all))
+
+
+def _pagination_intent_required(rel_name: str) -> ValueError:
+    """Mounter-side rejection of a paginated remote field without volume intent.
+
+    One wording for both places a Core API DTO field meets a paginated remote
+    relationship: at the top of a traversal (``_batch_auto_load``) and nested
+    inside a sub-tree (``_wrap_paginated_nested_selection``) — so the two
+    cannot drift (#165 / #170 §2).
+    """
+    return ValueError(
+        f"Field {rel_name!r}: pagination intent is required on a "
+        "paginated remote relationship — annotate the DTO field with "
+        "`Annotated[list[...], Paged(limit=...)]` or "
+        "`Paged(fetch_all=True)`; there is no default page size"
+    )
+
+
 async def _dispatch_beta_remote(
     scope: ResolveScope, registry: Any, rel_info: Any, parents: list, selection: Any,
     *, paged: bool = False, page_params: Any = None,
@@ -1399,15 +1421,8 @@ class Resolver:
         """Wrap an entity field selection in ``{items pagination}`` with volume args (#165)."""
         from nexusx.federation.remote_loader import paged_wire_params
 
-        if require_intent and (
-            paged is None or (paged.limit is None and not paged.fetch_all)
-        ):
-            raise ValueError(
-                f"Field {rel_name!r}: pagination intent is required on a "
-                "paginated remote relationship — annotate the DTO field with "
-                "`Annotated[list[...], Paged(limit=...)]` or "
-                "`Paged(fetch_all=True)`; there is no default page size"
-            )
+        if require_intent and not _has_volume_intent(paged):
+            raise _pagination_intent_required(rel_name)
         args = paged_wire_params(paged) if paged is not None else {}
         return FieldSelection(
             name=rel_name,
@@ -1791,6 +1806,14 @@ class Resolver:
             )
 
             if is_remote_entry:
+                # A top-level RemotePagedRelationship is paginated by the member's
+                # own declaration: without a declared window the only alternative
+                # is the unpaged ``by_<key>_in`` root, i.e. a silent full fetch.
+                # Fail here, on the mounter, exactly like the nested case (#170 §2).
+                if isinstance(first_rel, RemotePagedRelationship) and not _has_volume_intent(
+                    paged_default
+                ):
+                    raise _pagination_intent_required(group_field_name)
                 inner_sel = self._build_nested_selection(
                     target_cls=first_rel.target_entity,
                     dto_cls=first_dto,
