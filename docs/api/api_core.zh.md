@@ -172,6 +172,40 @@ def resolve_author(self, loader=Loader("author")):
 名称必须匹配 `ErManager` 中的关系。如果多个无关实体存在同名关系，应使用带
 `DefineSubset` 源类型的 DTO，或直接传 DataLoader 类/批量函数，避免全局查找歧义。
 
+`Loader(...)` 返回 `LoaderDep` 标记（`LoaderDep` 已从包根导出；`Depends` 是它
+早期的类名，仍指向同一个类）。需要编辑器提示时给参数加注解：
+
+```python
+from nexusx import Loader, LoaderDep
+
+def resolve_author(self, loader: LoaderDep = Loader("author")):
+    return loader.load(self.author_id)
+```
+
+`Loader(async_batch_fn)` 接受任何符合 `AsyncBatchLoadFn`
+（`(list[K]) -> Awaitable[list[V | None]]`）的函数，该别名同样已导出。
+
+## 类型覆盖边界
+
+nexusx 随包提供 [PEP 561](https://peps.python.org/pep-0561/) 内联类型
+（`nexusx/py.typed`），`pip install nexusx` 即可，无需额外 stub 包，
+mypy/pyright 也不再对整包报 `import-untyped`。
+
+`@query` / `@mutation` 完整保留被装饰方法的签名：绑定后的
+`User.get_all` 类型为 `(limit: int = 10) -> Coroutine[..., list[User]]`，
+传错实参会在调用点报错。
+
+覆盖率在包内并不均匀，这是有意为之：
+
+| 区域 | 级别 |
+|------|------|
+| `nexusx.decorator`、`nexusx.context`、`nexusx.relationship`、`nexusx.annotation_utils`、`nexusx.loader.*`、`nexusx.discovery.*`、`nexusx.scanning.*`、`nexusx.utils.*` | `mypy --strict`（CI 强制） |
+| `nexusx.resolver`、`nexusx.subset`、`nexusx.handler`、`nexusx.standard_queries` | 有真实注解，但仍有 `Any`（如 `Callable[..., Any]` 的 session 工厂） |
+| `nexusx.use_case.*`、`nexusx.mcp.*`、`nexusx.federation.*` | 尽力而为 |
+
+下两行模块可用、关键处有注解，但暂不保证 `--strict` 精度，收紧工作另行跟踪。
+遇到遮蔽真实错误的 `Any`，优先在边界处用窄 `cast`，而不是 `type: ignore`。
+
 ## build_dto_select
 
 使用 `build_dto_select` 构建从 SQL 数据库查询 DTO 所需字段的 SELECT 语句：

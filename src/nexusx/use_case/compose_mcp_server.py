@@ -25,18 +25,10 @@ apps whose types are ready.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from fastmcp import Context
-from fastmcp.exceptions import ToolError
-from fastmcp.server.elicitation import AcceptedElicitation
 from graphql import FieldNode, OperationDefinitionNode, OperationType, parse
-from mcp.types import (
-    ElicitRequest,
-    ElicitRequestFormParams,
-    ElicitResult,
-    InputRequiredResult,
-)
 
 from nexusx.mcp.annotations import destructive, read_only
 from nexusx.mcp.types.errors import (
@@ -53,9 +45,81 @@ from nexusx.use_case.compose_schema import (
 from nexusx.use_case.types import UseCaseAppConfig
 
 if TYPE_CHECKING:
-    from fastmcp import FastMCP
+    from fastmcp import Context, FastMCP
 
 __all__ = ["create_use_case_graphql_mcp_server"]
+
+
+# ──────────────────────────────────────────────────────────
+# Optional dependency: fastmcp / mcp.types
+#
+# `import nexusx` must work without the `nexusx[fastmcp]` extra (fastmcp is an
+# optional dependency). These names are therefore imported lazily, once, and
+# cached — the call sites live on the `compose_query` hot path and must not
+# re-enter the import system per call.
+# ──────────────────────────────────────────────────────────
+
+_FASTMCP_EXTRA_HINT = "pip install 'nexusx[fastmcp]'"
+
+#: Cached namespace of runtime-only names (ToolError / AcceptedElicitation /
+#: ElicitRequest / ElicitRequestFormParams / ElicitResult / InputRequiredResult).
+_mcp_runtime_cache: Any = None
+
+
+def _missing_fastmcp_error(feature: str = "nexusx UseCase GraphQL MCP") -> ImportError:
+    """Build the actionable error for a missing optional `fastmcp` extra."""
+    return ImportError(
+        f"{feature} requires fastmcp (an optional dependency of nexusx): "
+        f"{_FASTMCP_EXTRA_HINT}"
+    )
+
+
+def _bind_annotation_names() -> None:
+    """Publish the optional-dependency names in this module's globals.
+
+    ``get_type_hints()`` (used by fastmcp when it turns a tool function into a
+    schema) evaluates annotations against ``fn.__globals__``, so ``Context`` must
+    be importable from here at registration time. It is otherwise a
+    ``TYPE_CHECKING``-only name — the import below only runs once fastmcp is
+    known to be installed.
+    """
+    module_globals = globals()
+    if "Context" not in module_globals:
+        from fastmcp import Context
+
+        module_globals["Context"] = Context
+
+
+def _mcp_runtime() -> Any:
+    """Return the cached fastmcp / mcp.types runtime names.
+
+    Raises:
+        ImportError: If the `nexusx[fastmcp]` extra is not installed. The
+            message names the extra so callers see the fix, not a bare
+            ``ModuleNotFoundError``.
+    """
+    global _mcp_runtime_cache
+    if _mcp_runtime_cache is None:
+        try:
+            from fastmcp.exceptions import ToolError
+            from fastmcp.server.elicitation import AcceptedElicitation
+            from mcp.types import (
+                ElicitRequest,
+                ElicitRequestFormParams,
+                ElicitResult,
+                InputRequiredResult,
+            )
+        except ImportError as exc:  # pragma: no cover - exercised without the extra
+            raise _missing_fastmcp_error() from exc
+        _mcp_runtime_cache = SimpleNamespace(
+            ToolError=ToolError,
+            AcceptedElicitation=AcceptedElicitation,
+            ElicitRequest=ElicitRequest,
+            ElicitRequestFormParams=ElicitRequestFormParams,
+            ElicitResult=ElicitResult,
+            InputRequiredResult=InputRequiredResult,
+        )
+    return _mcp_runtime_cache
 
 
 @dataclass
@@ -101,8 +165,15 @@ def create_use_case_graphql_mcp_server(
     Raises:
         ComposeSchemaError: If any app's schema fails to build.
         ValueError: If two apps share a name.
+        ImportError: If the `nexusx[fastmcp]` extra is not installed.
     """
-    from fastmcp import FastMCP
+    try:
+        from fastmcp import FastMCP
+    except ImportError as exc:  # pragma: no cover - exercised without the extra
+        raise _missing_fastmcp_error() from exc
+    # fastmcp resolves the tool annotations through get_type_hints(); make the
+    # optional-dependency names importable from this module first.
+    _bind_annotation_names()
 
     registry: dict[str, _ComposeAppEntry] = {}
     for app_config in apps:
@@ -370,7 +441,7 @@ def _confirm_verdict(ctx: Context | None) -> bool | None:
     if not responses:
         return None
     result = responses.get(_CONFIRM_KEY)
-    if not isinstance(result, ElicitResult):
+    if not isinstance(result, _mcp_runtime().ElicitResult):
         return None
     if result.action != "accept":
         return False
@@ -454,10 +525,11 @@ def _register_compose_query(
                     "Confirm mutation: " + ", ".join(targets)
                     + ". Decline to abort without executing."
                 )
+                rt = _mcp_runtime()
                 try:
                     answer = await ctx.elicit(message, response_type=bool)
                     confirmed = (
-                        isinstance(answer, AcceptedElicitation)
+                        isinstance(answer, rt.AcceptedElicitation)
                         and answer.data is True
                     )
                     if not confirmed:
@@ -470,13 +542,13 @@ def _register_compose_query(
                                 ),
                             }],
                         }
-                except ToolError:
+                except rt.ToolError:
                     verdict = _confirm_verdict(ctx)
                     if verdict is None:
-                        return InputRequiredResult(
+                        return rt.InputRequiredResult(
                             input_requests={
-                                _CONFIRM_KEY: ElicitRequest(
-                                    params=ElicitRequestFormParams(
+                                _CONFIRM_KEY: rt.ElicitRequest(
+                                    params=rt.ElicitRequestFormParams(
                                         message=message,
                                         requested_schema={
                                             "type": "object",

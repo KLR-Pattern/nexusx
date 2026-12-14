@@ -12,7 +12,7 @@ from sqlmodel import Field, SQLModel, select
 from nexusx import AutoLoad
 from nexusx.loader.registry import ErManager
 from nexusx.relationship import Relationship
-from nexusx.resolver import Depends, Loader, Resolver
+from nexusx.resolver import AsyncBatchLoadFn, Depends, Loader, LoaderDep, Resolver
 from nexusx.subset import DefineSubset
 from tests.conftest import (
     FixtureSprint,
@@ -697,3 +697,60 @@ class TestAutoLoadOriginOverride:
         )
 
         assert result.owner is None
+
+
+
+# ──────────────────────────────────────────────────────────
+# Public surface of Loader / LoaderDep (7.1.2 typing pass)
+# ──────────────────────────────────────────────────────────
+
+class TestLoaderDepPublicSurface:
+    def test_depends_is_loader_dep(self):
+        """``Depends`` is the historical name of the same class."""
+        assert Depends is LoaderDep
+
+    def test_loader_dep_is_exported_from_package_root(self):
+        """``LoaderDep`` is part of the documented public API."""
+        import nexusx
+
+        assert nexusx.LoaderDep is LoaderDep
+        assert "LoaderDep" in nexusx.__all__
+        assert "AsyncBatchLoadFn" in nexusx.__all__
+
+    @pytest.mark.parametrize(
+        "dependency",
+        [None, "author", object],
+        ids=["none", "relationship-name", "dataloader-class"],
+    )
+    def test_every_input_returns_a_marker(self, dependency):
+        dep = Loader(dependency)
+        assert isinstance(dep, LoaderDep)
+        assert dep.dependency is dependency
+
+    def test_async_batch_fn_is_a_marker(self):
+        async def batch(keys):
+            return keys
+
+        dep = Loader(batch)
+        assert isinstance(dep, LoaderDep)
+        assert dep.dependency is batch
+
+    def test_loader_signature_is_typed(self):
+        """The dependency parameter is a real union, not bare ``Any``.
+
+        Regression guard for the untyped ``def Loader(dependency=None)``.
+        """
+        import typing
+
+        hints = typing.get_type_hints(Loader)
+        assert hints["return"] is LoaderDep
+        dependency_hint = str(hints["dependency"])
+        assert "DataLoader" in dependency_hint
+        assert "Callable" in dependency_hint
+        assert dependency_hint.endswith("| None")
+
+    def test_async_batch_fn_alias_is_exported(self):
+        """The batch-function contract type is reachable from the root package."""
+        import nexusx
+
+        assert nexusx.AsyncBatchLoadFn is AsyncBatchLoadFn

@@ -68,6 +68,13 @@ pip install "nexusx[cli]"         # Typer CLI generation
 
 nexusx requires Python 3.10 or newer.
 
+Every install ships [PEP 561](https://peps.python.org/pep-0561/) inline types
+(`nexusx/py.typed`), so mypy and pyright see the framework's annotations out of
+the box — no stub package, no `import-untyped`. `@query` / `@mutation` preserve
+the decorated method's signature, so `await User.get_all(limit=5)` completes and
+`await User.get_all(limit="5")` is a type error. Coverage is uneven across the
+package; see [Type coverage](docs/api/api_core.md#type-coverage).
+
 ## Build an application with a single prompt
 
 The fastest start is not writing code at all. The

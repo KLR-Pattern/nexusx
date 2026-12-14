@@ -65,7 +65,7 @@ from nexusx.federation import RemoteRef, RemoteRelationship, RemoteService
 from nexusx.handler import GraphQLHandler
 from nexusx.loader import ComposedErManager, ErManager
 from nexusx.relationship import Relationship
-from nexusx.resolver import Loader
+from nexusx.resolver import AsyncBatchLoadFn, Loader, LoaderDep
 from nexusx.standard_queries import (
     AutoQueryConfig,
     BatchPageConfig,
@@ -111,6 +111,8 @@ __all__ = [
     "DefineSubset",
     "SubsetConfig",
     "Loader",
+    "LoaderDep",
+    "AsyncBatchLoadFn",
     "ExposeAs",
     "SendTo",
     "Collector",

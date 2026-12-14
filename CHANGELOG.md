@@ -1,5 +1,24 @@
 # Changelog
 
+## 7.1.2
+
+### Fixed
+
+- **`import nexusx` no longer requires the optional `fastmcp` extra.** `use_case/compose_mcp_server.py` and `mcp/annotations.py` imported `fastmcp` / `mcp.types` at module level, so a plain `pip install nexusx` failed on the very first import (`ModuleNotFoundError: No module named 'fastmcp'`) even though fastmcp is declared as an optional dependency. Those names are now resolved lazily (once, cached) at the call sites that actually need them, and the failure moved to call time with an actionable message: `... requires fastmcp (an optional dependency of nexusx): pip install 'nexusx[fastmcp]'`.
+- **The package ships `py.typed` (PEP 561).** Without the marker every downstream mypy/pyright run reported `Skipping analyzing "nexusx": module is installed, but missing library stubs or py.typed marker` and gave up on the whole package, making the framework's `--strict`-checked annotations invisible to users. `src/nexusx/py.typed` is now part of the wheel (asserted in CI).
+- **`@query` / `@mutation` preserve the decorated method's signature.** Both decorators were typed `(Callable[..., Any]) -> classmethod[Any, Any, Any]`, collapsing every parameter and the return type to `Any` — `await User.get_all(limit="x")` type-checked. They are now `ParamSpec`-based: the bound attribute types as `(limit: int = 10) -> Coroutine[..., list[User]]`, and wrong arguments are rejected at the call site.
+- **`Loader` is typed and its marker is public.** `def Loader(dependency=None)` carried no annotations and returned the unexported `Depends`. It now takes `AsyncBatchLoadFn | type[DataLoader] | str | None` and returns `LoaderDep` (exported from the package root); `Depends` remains as an alias of the same class. `AsyncBatchLoadFn` is exported for annotating batch functions.
+
+### Added
+
+- `LoaderDep`, `AsyncBatchLoadFn` in `nexusx.__all__`.
+- `tests/test_packaging.py` (marker present, marker in the built wheel), `tests/test_optional_deps_isolation.py` (import graph verified in a subprocess with `fastmcp` / `mcp` / `typer` / `httpx` blocked), `tests/test_public_typing.py` (mypy-driven signature contract for the decorators).
+- Docs: [Type coverage](docs/api/api_core.md#type-coverage) explains which modules are `--strict` and which still expose `Any`.
+
+### Notes
+
+- No runtime, schema, or protocol behaviour changed. `typing.get_type_hints()` must not be called on the decorators (the `classmethod[...]` annotation is string-only, as before).
+
 ## 7.1.1
 
 ### Fixed

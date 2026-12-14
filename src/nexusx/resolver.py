@@ -38,7 +38,7 @@ import asyncio
 import copy
 import inspect
 import weakref
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, get_args
 
@@ -196,25 +196,60 @@ async def _dispatch_beta_remote(
 
 
 # ──────────────────────────────────────────────────────────
-# Loader / Depends — declares DataLoader dependency in resolve_*
+# Loader / LoaderDep — declares a DataLoader dependency in resolve_*
 # ──────────────────────────────────────────────────────────
 
-class Depends:
-    """Internal wrapper for Loader dependency declarations."""
+#: An async batch-loading function: ``fn(keys) -> [value | None, ...]``.
+AsyncBatchLoadFn = Callable[[list[Any]], Awaitable[list[Any]]]
 
-    def __init__(self, dependency=None):
-        self.dependency = dependency
+#: Everything :func:`Loader` accepts as a dependency declaration.
+#: - a ``DataLoader`` subclass (instantiated per Resolver)
+#: - an async batch function (wrapped in ``DataLoader(batch_load_fn=...)``)
+#: - a relationship name resolved through the registry (``Loader("author")``)
+LoaderTarget = type[DataLoader[Any, Any]] | AsyncBatchLoadFn | str
 
 
-def Loader(dependency=None):
+class LoaderDep:
+    """Dependency marker returned by :func:`Loader`.
+
+    Declared as the default value of a ``resolve_*`` / ``post_*`` parameter;
+    the ``Resolver`` sees the marker, resolves it to a ``DataLoader`` instance
+    for the current request, and injects that instance.
+
+    ``Depends`` is kept as an alias of this class (its historical name).
+    """
+
+    __slots__ = ("dependency",)
+
+    def __init__(self, dependency: LoaderTarget | None = None) -> None:
+        self.dependency: LoaderTarget | None = dependency
+
+
+#: Backwards-compatible alias — the class was called ``Depends`` before 7.1.2.
+Depends = LoaderDep
+
+
+def Loader(dependency: LoaderTarget | None = None, /) -> LoaderDep:
     """Declare a DataLoader dependency for resolve_* method parameters.
 
     Args:
         dependency: One of:
+            - a relationship name (``str``): resolved through the registry —
+              DTO (γ) loaders first, then the source entity's relationships,
+              then the global relationship-name index.
             - DataLoader subclass: instantiated and cached per Resolver
             - async callable: wrapped in DataLoader(batch_load_fn=...)
+            - ``None``: no DataLoader is injected (the parameter receives
+              ``None``; useful when the method only conditionally loads).
+
+    Returns:
+        A :class:`LoaderDep` marker the Resolver recognises.
 
     Usage::
+
+        # By relationship name
+        def resolve_author(self, loader=Loader("author")):
+            return loader.load(self.author_id)
 
         # By DataLoader class
         def resolve_owner(self, loader=Loader(UserLoader)):
@@ -226,7 +261,7 @@ def Loader(dependency=None):
         def resolve_owner(self, loader=Loader(load_users)):
             return loader.load(self.owner_id)
     """
-    return Depends(dependency=dependency)
+    return LoaderDep(dependency=dependency)
 
 
 # ──────────────────────────────────────────────────────────
