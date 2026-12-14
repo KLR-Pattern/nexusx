@@ -1,5 +1,24 @@
 # Changelog
 
+## 7.1.1
+
+### Fixed
+
+- **Resolver traversal of member-side paginated relationships inside federated sub-trees** (#165 / #168 A2): `Resolver._build_nested_selection` now wraps paginated relationships in `{ items { ... } pagination { has_more } }` with volume arguments from `Annotated[list[...], Paged(...)]`, fails fast on the mounter when pagination intent is missing, and `_orm_to_dto` unwraps nested `{items, pagination}` packages. Member-side federation batch roots (`by_<key>_in`) retain pagination-intent validation (`PAGINATION_INTENT_REQUIRED`) while still exempting unknown DTO-computed fields.
+- **Outer-Optional `Annotated[...] | None` metadata loss** (#170 §1): `Paged`, `ExposeAs`, `SendTo`, `AutoLoad`, `SubsetMeta._merge_overrides`, and `Resolver._extract_dto_cls_and_cardinality` now preserve metadata and auto-loading when `| None` / `Optional[...]` wraps `Annotated[...]` on the outside (`annotation_utils.iter_annotation_metadata`; `ExposeInfo`, `SendToInfo`, `AutoLoadInfo` frozen).
+- **Top-level `RemotePagedRelationship` DTO auto-load** (#170 §2): `Resolver._batch_auto_load` honors `Paged(...)` on `RemotePagedRelationship` fields instead of falling back to an unpaged full fetch, and rejects unpaged declarations on the mounter.
+- **Standard-query session-factory isolation & introspection metadata** (#168 E1): `add_standard_queries` and `GraphQLHandler` bind generated roots per handler/call instead of freezing the first `session_factory` onto the entity class; `page_by_<key>_in` is annotated `list[KeyedPaginatedPackage]`; `by_filter` exposes a matching `__signature__` and `limit` annotation; γ DTO batch roots lazily construct and reuse one `Resolver` class on first call so `GraphQLHandler` construction leaves `ErManager` unfrozen.
+- **`SDLGenerator.generate_operation_sdl` pagination rendering** (#168 D2): `SDLGenerator(..., loader_registry=er)` renders paginated relationship arguments and `*Result` types without requiring a prior `generate()` call.
+- **Pagination package shape & validation** (#168 A3 / #170 §3): federation page loaders return `Pagination` models; `KeyedPaginatedPackage` requires a non-empty `fk_field`; `PageLoadCommand` validates sort direction; local paginated loaders reject unknown `order` profile names; `_PagedOverride.from_dict` ignores `bool` values disguised as `int`.
+- **Resolver cache scoping** (#168 B4 / B5): `_registry_cache(None, ...)` uses a weak-referenceable sentinel so registry-less Resolvers share one cache bucket; `_clear_resolver_caches()` clears `Resolver._dto_cls_cache` and `_dto_fields_cache`.
+
+### Changed (internal, behaviour-preserving)
+
+- `CustomRelationship` is now its own `RelationshipInfo` variant (`can_paginate=False`) instead of `LocalRelationship(direction="CUSTOM")` (#168 A4).
+- Extracted `nexusx.loader.ordering` and `nexusx.loader.join_conditions` (both held to `mypy --strict`), removing upward imports from `loader.factories` into `standard_queries` and private helper imports from `loader.registry` into `loader.factories` (#168 A5 / ARCH_1).
+- `annotation_utils.core_types` sees through SQLAlchemy `Mapped[...]`; all remaining inline `__func__` unwraps use `annotation_utils.unwrap_func` (#168 C1 / C2).
+- CI enforces `ruff check src/ tests/` and adds `loader.{join_conditions,ordering,scope}` to `scripts/check-mypy.sh` (23 strict modules green).
+
 ## 7.1.0
 
 ### Fixed

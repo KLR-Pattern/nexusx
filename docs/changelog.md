@@ -1,5 +1,5 @@
 ---
-description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.1.0."
+description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.1.1."
 ---
 
 # Changelog
@@ -10,7 +10,23 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 > Pre-3.0 history is not included here. See `git log` and the historical tags for changes before 3.0.0.
 
-## 7.1.0
+## 7.1
+
+### 7.1.1 (2026-12-14)
+
+> **patch** — closes the federated sub-tree pagination bug (#165), fixes outer-Optional `Annotated[...] | None` metadata loss and top-level `RemotePagedRelationship` DTO auto-loading (#170), isolates standard-query `session_factory` bindings per handler (#168 E1), and pays down the #168 post-7.1.0 abstraction debt (#169).
+
+- fix（#165 / #168 A2 & A3 / #170 §1–§3）:
+  - **Federated sub-tree pagination through `Resolver`**: `Resolver._build_nested_selection` wraps member-side paginated relationships in `{ items { ... } pagination { has_more } }` with volume args from `Annotated[list[...], Paged(...)]`, fails fast on the mounter when intent is missing, and `_orm_to_dto` unwraps nested packages. Federation `by_<key>_in` batch roots retain pagination-intent validation (`PAGINATION_INTENT_REQUIRED`) while exempting unknown DTO-computed fields.
+  - **Outer-Optional `Annotated[...] | None`**: `annotation_utils.iter_annotation_metadata` peels outer `Optional` / `Union` wrappers so `Paged`, `ExposeAs`, `SendTo`, and `AutoLoad` work identically whether `| None` is inside or outside `Annotated[...]`; `ExposeInfo`, `SendToInfo`, and `AutoLoadInfo` are frozen dataclasses.
+  - **Top-level `RemotePagedRelationship` DTO auto-load**: `Resolver._batch_auto_load` honors `Paged(...)` on `RemotePagedRelationship` fields instead of falling back to an unpaged full fetch, and raises on the mounter when `Paged(...)` is omitted.
+  - **Single `PaginatedPackage` shape & validation**: federation page loaders return `Pagination` models; `KeyedPaginatedPackage` requires `fk_field`; `PageLoadCommand` validates sort direction; local page loaders reject unknown `order` profiles; `_PagedOverride.from_dict` ignores `bool` values disguised as `int`.
+- fix（#168 B4/B5, D2, E1）:
+  - **Per-handler standard-query bindings & uniform operation metadata**: `add_standard_queries` / `GraphQLHandler` bind generated roots per handler so multiple handlers over the same entities each query their own `session_factory`; `page_by_<key>_in` annotates `list[KeyedPaginatedPackage]`; `by_filter` exposes a matching `__signature__` and `limit` annotation; γ DTO batch roots lazily construct and reuse one `Resolver` class on first call so `GraphQLHandler(...)` leaves `ErManager` unfrozen at construction.
+  - **`SDLGenerator(..., loader_registry=er)`**: `generate_operation_sdl` renders pagination arguments and `*Result` types without requiring a prior `generate()` call.
+  - **Resolver caches**: weak-referenceable `_NoRegistry` sentinel caches registry-less traversals; `_clear_resolver_caches()` clears `_dto_cls_cache` and `_dto_fields_cache`.
+- refactor（#168 A4, A5, C1, C2, ARCH_1）:
+  - `CustomRelationship` variant (`can_paginate=False`); extracted `nexusx.loader.ordering` and `nexusx.loader.join_conditions` (removing two cycle edges; AST lazy-import ratchet lowered to 67); `core_types` sees through `Mapped[...]`; `unwrap_func` applied across all modules; CI enforces `ruff check src/ tests/` and strict `mypy` on 23 modules.
 
 ### 7.1.0 (2026-12-08)
 

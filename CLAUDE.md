@@ -15,7 +15,7 @@ nexusx：MCP/Agent-first 的 Python 全栈框架，以 SQLModel 实体为单一�
 - 测试：pytest + pytest-asyncio (`asyncio_mode=auto`)
 - Lint：ruff (line-length=100, rules: E/F/I/UP/B, ignore B008)
 - 类型检查：mypy (`scripts/check-mypy.sh` 对核心模块强制 `--strict`)
-- 版本：7.1.0
+- 版本：7.1.1
 
 ## 目录结构
 
