@@ -179,6 +179,44 @@ The name must match a relationship registered in `ErManager`. When the same
 name exists on multiple unrelated entities, use a typed `DefineSubset` source
 or pass a DataLoader class/callable to avoid an ambiguous global lookup.
 
+`Loader(...)` returns a `LoaderDep` marker (`LoaderDep` is exported from the
+root package; `Depends` is its earlier name and still resolves to the same
+class). Annotate the parameter when you want the type visible in editors:
+
+```python
+from nexusx import Loader, LoaderDep
+
+def resolve_author(self, loader: LoaderDep = Loader("author")):
+    return loader.load(self.author_id)
+```
+
+`Loader(async_batch_fn)` accepts any function matching `AsyncBatchLoadFn`
+(`(list[K]) -> Awaitable[list[V | None]]`), which is exported for annotating
+batch functions.
+
+## Type coverage
+
+nexusx ships [PEP 561](https://peps.python.org/pep-0561/) inline types
+(`nexusx/py.typed`), so `pip install nexusx` is enough — no stub package, and
+mypy/pyright no longer report `import-untyped` for the package.
+
+`@query` / `@mutation` preserve the decorated method's signature: a bound
+`User.get_all` types as `(limit: int = 10) -> Coroutine[..., list[User]]` and
+wrong arguments are rejected at the call site.
+
+Coverage is uneven across the package, and that is intentional for now:
+
+| Area | Level |
+|------|-------|
+| `nexusx.decorator`, `nexusx.context`, `nexusx.relationship`, `nexusx.annotation_utils`, `nexusx.loader.*`, `nexusx.discovery.*`, `nexusx.scanning.*`, `nexusx.utils.*` | `mypy --strict` (CI-enforced) |
+| `nexusx.resolver`, `nexusx.subset`, `nexusx.handler`, `nexusx.standard_queries` | real annotations with some `Any` (e.g. `Callable[..., Any]` session factories) |
+| `nexusx.use_case.*`, `nexusx.mcp.*`, `nexusx.federation.*` | best-effort |
+
+Modules in the lower rows are usable and annotated where it matters, but their
+signatures are not guaranteed to be `--strict` precise yet; tightening them is
+tracked separately. If you hit an `Any` that hides a real error, prefer a
+narrow `cast` at your boundary over `type: ignore`.
+
 ## build_dto_select
 
 Build a SELECT statement for querying DTO fields from the SQL database.
