@@ -19,16 +19,44 @@ Rules applied across nexusx MCP servers:
 
 from __future__ import annotations
 
-from mcp.types import ToolAnnotations
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mcp.types import ToolAnnotations
 
 __all__ = ["destructive", "read_only"]
 
 
+# `mcp` rides along with the optional `fastmcp` extra, so it must not be a
+# module-level import (`import nexusx` has to work without any extra). The
+# class is resolved once and cached — these helpers run per registered tool.
+_ToolAnnotations: Any = None
+
+
+def _tool_annotations() -> Any:
+    """Return ``mcp.types.ToolAnnotations``, importing the optional extra lazily.
+
+    Raises:
+        ImportError: If the `nexusx[fastmcp]` extra is not installed.
+    """
+    global _ToolAnnotations
+    if _ToolAnnotations is None:
+        try:
+            from mcp.types import ToolAnnotations
+        except ImportError as exc:  # pragma: no cover - exercised without the extra
+            raise ImportError(
+                "nexusx MCP tool annotations require fastmcp (an optional "
+                "dependency of nexusx): pip install 'nexusx[fastmcp]'"
+            ) from exc
+        _ToolAnnotations = ToolAnnotations
+    return _ToolAnnotations
+
+
 def read_only() -> ToolAnnotations:
     """Annotations for tools that cannot change data."""
-    return ToolAnnotations(read_only_hint=True)
+    return _tool_annotations()(read_only_hint=True)
 
 
 def destructive() -> ToolAnnotations:
     """Annotations for tools that may change or destroy data."""
-    return ToolAnnotations(read_only_hint=False, destructive_hint=True)
+    return _tool_annotations()(read_only_hint=False, destructive_hint=True)
