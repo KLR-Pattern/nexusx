@@ -125,3 +125,21 @@ def test_simple_mcp_is_read_only_by_default() -> None:
         "graphql_query",
         "graphql_mutation",
     }
+
+
+def test_loader_dep_is_public_and_matches_depends() -> None:
+    """`LoaderDep` is the documented name; `Depends` stays as an alias."""
+    import nexusx
+    from nexusx.resolver import Depends
+
+    assert "LoaderDep" in nexusx.__all__
+    assert "AsyncBatchLoadFn" in nexusx.__all__
+    assert nexusx.LoaderDep is Depends
+    assert isinstance(nexusx.Loader("author"), nexusx.LoaderDep)
+
+
+def test_package_ships_type_information() -> None:
+    """PEP 561: downstream type checkers must not skip the package."""
+    from importlib import resources
+
+    assert resources.files("nexusx").joinpath("py.typed").is_file()
