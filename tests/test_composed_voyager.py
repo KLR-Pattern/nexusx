@@ -190,11 +190,11 @@ class TestErDiagramMemberClusters:
     def test_cross_engine_edge_spans_two_clusters(self):
         builder = self._build(_composed())
         edge = [
-            l for l in builder.links
-            if l.source_origin.endswith("CvUser") and l.target_origin.endswith("CvOrder")
+            link for link in builder.links
+            if link.source_origin.endswith("CvUser") and link.target_origin.endswith("CvOrder")
         ]
         assert edge, "cross-boundary edge CvUser→CvOrder missing"
-        dot = builder.render_dot()
+        builder.render_dot()
         # the edge source anchor lives in the blog cluster, target in shop
         src_mod = next(n.module for n in builder.node_set.values() if n.name == "CvUser")
         dst_mod = next(n.module for n in builder.node_set.values() if n.name == "CvOrder")

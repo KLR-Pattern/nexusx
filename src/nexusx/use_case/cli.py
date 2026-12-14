@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
     from nexusx.use_case.types import UseCaseAppConfig
 
+from nexusx.annotation_utils import unwrap_func
 from nexusx.core_builder import SelectionError
 from nexusx.use_case.business import USE_CASE_METHODS_ATTR
 from nexusx.use_case.context import unwrap_from_context
@@ -70,7 +71,7 @@ def _build_command(
     description: str,
 ) -> Any:
     """Create an async command function for a single use case method."""
-    func = method.__func__ if isinstance(method, classmethod) else method
+    func = unwrap_func(method)
 
     try:
         hints = get_type_hints(func, include_extras=True)

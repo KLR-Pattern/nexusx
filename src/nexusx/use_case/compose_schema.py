@@ -848,8 +848,8 @@ def _collect_closure(
     elif info.kind == "INPUT_OBJECT":
         # Input fields can reference nested INPUT_OBJECTs / ENUMs — recurse so
         # the method SDL expands the full input closure (not just the outer type).
-        for f in info.input_fields:
-            _collect_closure(f.type_ref, registry, visited)
+        for inf in info.input_fields:
+            _collect_closure(inf.type_ref, registry, visited)
     # SCALAR / ENUM: leaf, no further recursion needed.
 
 
@@ -871,9 +871,9 @@ def _emit_type_sdl(t: TypeInfo, lines: list[str]) -> None:
     if t.kind == "INPUT_OBJECT":
         # Input fields are ArgumentInfo — render ``name: Type`` with an optional
         # ``= literal`` default clause (no method-arg parenthesization here).
-        for f in t.input_fields:
-            tail = f" = {_sdl_literal(f.default_value)}" if f.has_default else ""
-            lines.append(f"  {f.name}: {_type_ref_to_sdl(f.type_ref)}{tail}")
+        for inf in t.input_fields:
+            tail = f" = {_sdl_literal(inf.default_value)}" if inf.has_default else ""
+            lines.append(f"  {inf.name}: {_type_ref_to_sdl(inf.type_ref)}{tail}")
     else:
         for f in t.fields:
             arg_str = ""

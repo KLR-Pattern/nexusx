@@ -105,13 +105,17 @@ async def test_transitive_pagination_without_enable_pagination(_engines):
         s.add(CEntity(id=3, b_id=2, name="C3", score=5))
         await s.commit()
 
-    reviews_sf = async_sessionmaker(_engines["reviews"], class_=AsyncSession, expire_on_commit=False)
+    reviews_sf = async_sessionmaker(
+        _engines["reviews"], class_=AsyncSession, expire_on_commit=False
+    )
     async with reviews_sf() as s:
         s.add(BEntity(id=1, a_id=1, name="B1", score=5))
         s.add(BEntity(id=2, a_id=1, name="B2", score=3))
         await s.commit()
 
-    catalog_sf = async_sessionmaker(_engines["catalog"], class_=AsyncSession, expire_on_commit=False)
+    catalog_sf = async_sessionmaker(
+        _engines["catalog"], class_=AsyncSession, expire_on_commit=False
+    )
     async with catalog_sf() as s:
         s.add(AEntity(id=1, name="A1"))
         await s.commit()

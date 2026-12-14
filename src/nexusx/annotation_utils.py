@@ -33,6 +33,7 @@ __all__ = [
     "is_list_annotation",
     "list_inner",
     "strip_annotated",
+    "iter_annotation_metadata",
     "is_mapped_wrapper",
     "unwrap_mapped",
     "core_types",
@@ -45,7 +46,8 @@ __all__ = [
 _NoneType = type(None)
 
 
-def _is_union(anno: Any) -> bool:
+def is_union(anno: Any) -> bool:
+    """True for any union — ``typing.Union[...]`` or PEP 604 ``X | Y`` — Optional or not."""
     origin = typing.get_origin(anno)
     return origin is typing.Union or origin is types.UnionType
 
@@ -55,18 +57,13 @@ def _is_union(anno: Any) -> bool:
 # ──────────────────────────────────────────────────────────
 
 
-def is_union(anno: Any) -> bool:
-    """True for any union — ``typing.Union[...]`` or PEP 604 ``X | Y`` — Optional or not."""
-    return _is_union(anno)
-
-
 def is_optional(anno: Any) -> bool:
     """True for ``Optional[X]`` / ``X | None`` (a union that contains ``None``).
 
     Does not look through ``Annotated`` — :func:`strip_annotated` first if
     needed. ``Annotated[Optional[X], ...]`` therefore reports ``False``.
     """
-    if not _is_union(anno):
+    if not is_union(anno):
         return False
     return any(a is _NoneType for a in typing.get_args(anno))
 
@@ -79,7 +76,7 @@ def unwrap_optional(anno: Any) -> Any:
     :func:`unwrap_optional_strict`); anything that is not an Optional union is
     returned unchanged.
     """
-    if not _is_union(anno):
+    if not is_union(anno):
         return anno
     non_none = [a for a in typing.get_args(anno) if a is not _NoneType]
     return non_none[0] if non_none else anno
@@ -92,7 +89,7 @@ def unwrap_optional_strict(anno: Any) -> Any:
     and callers in this module's contract treat it as invalid input rather
     than silently picking ``A``. Non-unions are returned unchanged.
     """
-    if not _is_union(anno):
+    if not is_union(anno):
         return anno
     args = typing.get_args(anno)
     non_none = [a for a in args if a is not _NoneType]
@@ -126,9 +123,9 @@ def is_list_annotation(anno: Any) -> bool:
     if origin is None:
         return False
     args = typing.get_args(anno)
-    if origin is typing.Annotated or getattr(origin, "__name__", "") == "Mapped":
+    if origin is typing.Annotated or is_mapped_wrapper(anno):
         return is_list_annotation(args[0]) if args else False
-    if origin is list or str(origin).startswith("list"):
+    if origin is list:
         return True
     if args:
         return any(is_list_annotation(a) for a in args if a is not _NoneType)
@@ -161,6 +158,31 @@ def strip_annotated(anno: Any) -> Any:
     return anno
 
 
+def iter_annotation_metadata(anno: Any) -> tuple[Any, ...]:
+    """Collect ``Annotated`` metadata items across ``Annotated`` and ``Optional``/union wrappers.
+
+    Supports both ``Annotated[T | None, M]`` and ``Annotated[T, M] | None``:
+    Pydantic v2 leaves ``FieldInfo.metadata`` empty on the outer-Optional form
+    because the top-level annotation is a union, not ``Annotated``.
+    """
+    if anno is None or anno is _NoneType or isinstance(anno, str):
+        return ()
+    items: list[Any] = []
+    origin = typing.get_origin(anno)
+    if origin is typing.Annotated:
+        args = typing.get_args(anno)
+        if args:
+            items.extend(args[1:])
+            items.extend(iter_annotation_metadata(args[0]))
+        return tuple(items)
+    if is_union(anno):
+        for arm in typing.get_args(anno):
+            if arm is not _NoneType:
+                items.extend(iter_annotation_metadata(arm))
+        return tuple(items)
+    return ()
+
+
 def is_mapped_wrapper(anno: Any) -> bool:
     """True for SQLAlchemy's ``Mapped[T]`` (``table=True`` models rewrite
     relationship annotations to ``Mapped[list['X']]``)."""
@@ -184,21 +206,18 @@ def unwrap_mapped(anno: Any) -> Any:
 
 def core_types(tp: Any) -> list[type]:
     """Concrete classes reachable from an annotation, unwrapping ``Optional`` /
-    unions / ``list`` / ``Annotated``. ``None`` / ``NoneType``, ``Ellipsis``,
-    string forward references and non-type leaves (``Literal[...]``,
-    ``dict[...]``, ``Mapped[...]``) yield ``[]``. (The former
-    ``introspector._collect_core_types`` kept ``NoneType`` in its result — a
-    drift against ``schema_helpers.get_core_types``; the skip-``None`` rule is
-    the one every caller actually wants.)"""
+    unions / ``list`` / ``Annotated`` / ``Mapped``. ``None`` / ``NoneType``,
+    ``Ellipsis``, string forward references and non-type leaves (``Literal[...]``,
+    ``dict[...]``) yield ``[]``."""
     if tp is None or tp is _NoneType or tp is Ellipsis or isinstance(tp, str):
         return []
     if isinstance(tp, type):
         return [tp]
     origin = typing.get_origin(tp)
-    if origin is list:
+    if origin is list or is_mapped_wrapper(tp):
         args = typing.get_args(tp)
         return core_types(args[0]) if args else []
-    if _is_union(tp) or origin is typing.Annotated:
+    if is_union(tp) or origin is typing.Annotated:
         results: list[type] = []
         for arg in typing.get_args(tp):
             results.extend(core_types(arg))

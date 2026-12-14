@@ -26,6 +26,7 @@ from nexusx.voyager.type import (
     CoreData,
     FieldType,
     Link,
+    LinkType,
     Route,
     SchemaNode,
     Tag,
@@ -201,7 +202,7 @@ class UseCaseVoyager:
         source_origin: str,
         target: str,
         target_origin: str,
-        type: str,
+        type: LinkType,
     ) -> bool:
         pair = (source, target)
         if result := pair not in self.link_set:

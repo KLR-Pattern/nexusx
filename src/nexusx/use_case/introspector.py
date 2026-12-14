@@ -583,9 +583,7 @@ class ServiceIntrospector:
             }
 
         # Get underlying function (unwrap classmethod)
-        func = method
-        if isinstance(method, classmethod):
-            func = method.__func__
+        func = au.unwrap_func(method)
 
         # Use typing.get_type_hints to resolve string annotations
         try:

@@ -19,6 +19,7 @@ from collections.abc import Iterable, Iterator
 from enum import Enum
 from typing import Any, cast
 
+from nexusx.loader.ordering import Direction
 from nexusx.loader.registry import page_capability_of
 from nexusx.scanning.method_scanner import iter_entity_callables
 from nexusx.utils.naming import pascal_case
@@ -102,8 +103,6 @@ def federation_order_enum_layout(
         ``(entity_name, rel_name)`` → the order enum name that relationship's
         ``order:`` argument should reference.
     """
-    from nexusx.standard_queries import Direction
-
     enums: dict[str, type[Enum]] = {}
     name_values: dict[str, tuple[str, ...]] = {}
     field_name: dict[tuple[str, str], str] = {}

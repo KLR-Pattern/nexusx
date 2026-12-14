@@ -81,11 +81,12 @@ def _batch_root_arg(method: Any) -> tuple[str, str]:
     """Extract ``(arg_name, arg_type_expr)`` from a ``by_<key>_in`` method.
 
     Tries the (possibly bound classmethod) attribute first, then its underlying
-    ``__func__`` — the generated root sets an explicit ``__signature__`` there.
-    Returns ``("", "")`` if no argument can be determined (the mounter rejects
-    such roots at validation).
+    unwrapped function — the generated root sets an explicit ``__signature__``
+    there. Returns ``("", "")`` if no argument can be determined (the mounter
+    rejects such roots at validation).
     """
-    for target in (method, getattr(method, "__func__", None)):
+    unwrapped = unwrap_func(method)
+    for target in (method, unwrapped if unwrapped is not method else None):
         if target is None:
             continue
         try:
@@ -309,8 +310,8 @@ def serialize_dto_introspection(er_manager: Any) -> DTOIntrospectionResponse:
         # Validated against the base entity's physical columns via
         # _resolve_page_orders, so an order field that isn't a column fails fast.
         cfg = getattr(source, "__pagination_orders__", None) if source is not None else None
-        if cfg is not None:
-            from nexusx.standard_queries import _resolve_page_orders
+        if cfg is not None and source is not None:
+            from nexusx.loader.ordering import _resolve_page_orders
 
             resolved = _resolve_page_orders(source, cfg)
             batch_root = BatchRoot(

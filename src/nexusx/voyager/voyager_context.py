@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import sys
 from pathlib import Path
+from typing import Any
 
 from nexusx.loader.registry import ErManager
 from nexusx.use_case.business import UseCaseService
@@ -51,9 +52,9 @@ class VoyagerContext:
         self.version = version
         self.theme_color = DEFAULT_PRIMARY
 
-    def _get_voyager(self, **kwargs) -> UseCaseVoyager:
+    def _get_voyager(self, **kwargs: Any) -> UseCaseVoyager:
         """Create a UseCaseVoyager instance with common configuration."""
-        config = {
+        config: dict[str, Any] = {
             "module_color": self.module_color,
             "theme_color": self.theme_color,
         }

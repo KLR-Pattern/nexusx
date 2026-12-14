@@ -798,6 +798,7 @@ def create_paginated_remote_loader(
                 REMOTE_FETCH_ALL_CHUNK,
                 Paged,
                 PaginatedPackage,
+                Pagination,
             )
 
             p = getattr(self, "_remote_page_params", None) or Paged()
@@ -955,9 +956,10 @@ def create_paginated_remote_loader(
                         target_cls.model_validate(coerce_to_dict(r, mode="json"))
                         for r in collected.get(fk, [])
                     ]
-                    drain_pagination: dict[str, Any] = {"has_more": False}
-                    if want_tc:
-                        drain_pagination["total_count"] = totals.get(fk, len(items))
+                    drain_pagination = Pagination(
+                        has_more=False,
+                        total_count=totals.get(fk, len(items)) if want_tc else None,
+                    )
                     drained.append(PaginatedPackage(
                         items=items,
                         pagination=drain_pagination,
@@ -980,9 +982,10 @@ def create_paginated_remote_loader(
             for key in keys:
                 pkg_d = buckets.get(_normalize_join_key(key))
                 if pkg_d is None:
-                    empty_pagination = {"has_more": False}
-                    if want_tc:
-                        empty_pagination["total_count"] = 0
+                    empty_pagination = Pagination(
+                        has_more=False,
+                        total_count=0 if want_tc else None,
+                    )
                     aligned.append(
                         PaginatedPackage(items=[], pagination=empty_pagination)
                     )
@@ -991,9 +994,13 @@ def create_paginated_remote_loader(
                         target_cls.model_validate(coerce_to_dict(r, mode="json"))
                         for r in pkg_d["items"]
                     ]
+                    raw_pag = pkg_d["pagination"]
                     aligned.append(PaginatedPackage(
                         items=items,
-                        pagination=pkg_d["pagination"],
+                        pagination=Pagination(
+                            has_more=raw_pag["has_more"],
+                            total_count=raw_pag.get("total_count") if want_tc else None,
+                        ),
                     ))
             return aligned
 
