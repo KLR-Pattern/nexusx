@@ -1,0 +1,6 @@
+# Marker file for PEP 561 — nexusx ships inline type information.
+#
+# Downstream mypy / pyright read nexusx's annotations instead of reporting
+# `import-untyped`. Type coverage is uneven across the package (the modules
+# listed under `[[tool.mypy.overrides]]` in pyproject.toml are held to
+# `--strict`; the rest are best-effort). See "Type coverage" in the docs.
