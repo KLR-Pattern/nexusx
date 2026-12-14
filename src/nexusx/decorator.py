@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar, cast
+
+# The decorated method's signature is preserved end-to-end: ``_C`` binds the
+# method's first parameter (``cls`` — mypy binds it on the instance side inside a
+# class body, so it must be the *class* type variable, not ``type[_C]``), ``_P``
+# the remaining parameters, ``_R`` the return type. Returning
+# ``classmethod[Any, _P, _R]`` makes the class-level attribute a callable that
+# drops ``cls`` and keeps the real signature: ``(limit: int = 10) -> list[User]``.
+#
+# Runtime note: ``classmethod[...]`` is not subscriptable at runtime on any
+# supported Python, so these annotations are string-only (``from __future__
+# import annotations``) — do not call ``typing.get_type_hints()`` on them.
+_C = TypeVar("_C")
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
-def query(func: Callable[..., Any]) -> classmethod[Any, Any, Any]:
+def query(func: Callable[Concatenate[_C, _P], _R], /) -> classmethod[Any, _P, _R]:
     """Mark a method as a GraphQL query.
 
     This decorator automatically converts the method to a classmethod.
@@ -55,12 +69,13 @@ def query(func: Callable[..., Any]) -> classmethod[Any, Any, Any]:
         }
         ```
     """
-    func._graphql_query = True  # type: ignore[attr-defined]
-    func._graphql_query_description = (func.__doc__.strip() if func.__doc__ else "")  # type: ignore[attr-defined]
-    return classmethod(func)
+    raw = cast(Any, func)
+    raw._graphql_query = True
+    raw._graphql_query_description = func.__doc__.strip() if func.__doc__ else ""
+    return cast("classmethod[Any, _P, _R]", classmethod(raw))
 
 
-def mutation(func: Callable[..., Any]) -> classmethod[Any, Any, Any]:
+def mutation(func: Callable[Concatenate[_C, _P], _R], /) -> classmethod[Any, _P, _R]:
     """Mark a method as a GraphQL mutation.
 
     This decorator automatically converts the method to a classmethod.
@@ -110,6 +125,7 @@ def mutation(func: Callable[..., Any]) -> classmethod[Any, Any, Any]:
         }
         ```
     """
-    func._graphql_mutation = True  # type: ignore[attr-defined]
-    func._graphql_mutation_description = (func.__doc__.strip() if func.__doc__ else "")  # type: ignore[attr-defined]
-    return classmethod(func)
+    raw = cast(Any, func)
+    raw._graphql_mutation = True
+    raw._graphql_mutation_description = func.__doc__.strip() if func.__doc__ else ""
+    return cast("classmethod[Any, _P, _R]", classmethod(raw))
