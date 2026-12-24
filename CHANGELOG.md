@@ -1,5 +1,15 @@
 # Changelog
 
+## 7.1.3
+
+### Fixed
+
+- **A dual-use input rename silently *overwrote* a same-named user class's registry entry instead of raising** (#173). `_register_input_object`'s rename-on-conflict branch produced `{Name}Input` from the bare name but never checked whether the renamed target was already claimed. When a user-authored `GaugeInput` registered before a dual-use `Gauge` (method declaration order decides), the stub assignment clobbered the user's entry: `build_compose_schema` succeeded with zero errors while the schema described the dual-use model's fields wherever the user class's args referenced it - an order-dependent lying schema (the reverse order already raised `DuplicateTypeError`). Both collision sites now raise `DuplicateTypeError` with an actionable dual-use hint, with identical guidance for both declaration orders: the rename target is checked after the rename fires, and the bare-name guard's message explains when the existing entry is itself a rename product. Found by replaying the pydantic-resolve dual-use collision analysis (pydantic-resolve #327 / 6.4.0 fixed the skip-variant of the same family; the other two defect families are architecturally absent here because compose TypeRefs are materialized at registration time with the rename already applied).
+
+### Notes
+
+- Only colliding schemas change behaviour: builds that previously produced a wrong schema now fail at startup with both classes named. Non-colliding schemas (dual-use rename, dedup, enum registration) are unchanged.
+
 ## 7.1.2
 
 ### Fixed
