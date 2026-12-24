@@ -402,7 +402,11 @@ class ComposeTypeMapper:
         rename the input version to ``{Name}Input`` so both can coexist per the
         GraphQL spec's "type name uniquely identifies kind" rule. Two distinct
         classes sharing a name still raise ``DuplicateTypeError`` (existing
-        guard preserved).
+        guard preserved), and the rename target itself is checked: if
+        ``{Name}Input`` is already claimed by a different class (e.g. a
+        user-authored ``GaugeInput`` next to a dual-use ``Gauge``), that also
+        raises instead of silently overwriting the claimant — order-independent
+        for both method declaration orders.
 
         Idempotency for the input codepath is scan-based (linear lookup of
         ``python_class is cls`` among INPUT_OBJECTs) rather than keyed on
@@ -429,14 +433,47 @@ class ComposeTypeMapper:
                 # Same class already registered as OBJECT (return-side) — rename
                 # the input version so both can coexist per the GraphQL spec.
                 name = f"{name}Input"
+                # The renamed target must not belong to a different class (a
+                # user-authored ``GaugeInput`` next to a dual-use ``Gauge").
+                # Without this check the stub assignment below silently
+                # *overwrote* the user's entry, and the schema then described
+                # the dual-use model's fields wherever the user class was
+                # referenced — order-dependent, zero errors raised.
+                renamed_collision = self._registry.get(name)
+                if (
+                    renamed_collision is not None
+                    and renamed_collision.python_class is not cls
+                ):
+                    owner = renamed_collision.python_class
+                    raise DuplicateTypeError(
+                        f"The dual-use model '{cls.__name__}' auto-renames its "
+                        f"input side to '{name}', which is already registered "
+                        f"for {owner.__module__}.{owner.__qualname__}. GraphQL "
+                        f"type names must be unique - rename one of the "
+                        f"classes, or stop using '{cls.__name__}' as both a "
+                        f"return type and an argument."
+                    )
             else:
                 # Two distinct classes share __name__, OR the bare name was
                 # already won by an INPUT_OBJECT (return-phase wasn't run first).
-                # Either way, keep the existing guard.
+                # Either way, keep the existing guard — extended with a
+                # dual-use hint when the existing entry is itself a rename
+                # product (its name differs from its owner's __name__), so
+                # both declaration orders yield the same actionable guidance.
+                hint = ""
+                owner = bare_collision.python_class
+                if owner is not None and bare_collision.name != owner.__name__:
+                    hint = (
+                        f" The existing registration is the auto-renamed "
+                        f"input side of the dual-use model "
+                        f"'{owner.__name__}' - stop using '{owner.__name__}' "
+                        f"as both a return type and an argument, or rename "
+                        f"one of the classes."
+                    )
                 raise DuplicateTypeError(
                     f"Two distinct Pydantic classes share the GraphQL name "
                     f"'{cls.__name__}'. Rename one of them so each GraphQL "
-                    f"type maps to one Python class."
+                    f"type maps to one Python class.{hint}"
                 )
 
         # Pre-register a stub so self/mutual references on the input side

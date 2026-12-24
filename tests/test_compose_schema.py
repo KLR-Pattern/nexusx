@@ -389,6 +389,29 @@ class TestNameConflicts:
         # Could be DuplicateServiceError; we accept the base class for robustness
         assert isinstance(exc_info.value, ComposeSchemaError)
 
+    def test_dual_use_rename_colliding_with_user_input_class_raises_both_orders(self) -> None:
+        """A dual-use model's auto-renamed input (``{Name}Input``) colliding
+        with a user-authored class of the same name must raise for BOTH
+        method declaration orders.
+
+        The level-first order previously *clobbered* the user's registry
+        entry instead: build succeeded with zero errors, and the schema
+        described the dual-use model's fields wherever the user class's
+        args referenced it (a silently lying schema, order-dependent on
+        which method registered first).
+        """
+        for service_cls in (_GaugeLevelFirstService, _GaugeCalibrateFirstService):
+            with pytest.raises(DuplicateTypeError) as exc_info:
+                build_compose_schema(UseCaseAppConfig(
+                    name="gauge",
+                    services=[service_cls],
+                ))
+            message = str(exc_info.value)
+            # Names the colliding GraphQL name and points at the dual-use
+            # cause so the error is actionable.
+            assert "GaugeInput" in message
+            assert "both a return type and an argument" in message
+
 
 # ──────────────────────────────────────────────────────────────────────
 # T014: missing return annotation raises
@@ -471,6 +494,46 @@ class _ConflictServiceOne(UseCaseService):
 class _ConflictServiceTwo(UseCaseService):
     @query
     async def two(cls) -> _ConflictB:
+        ...
+
+
+# Dual-use rename collision: ``_Gauge`` is returned by ``read`` and accepted
+# by ``calibrate`` (so its input side auto-renames to ``GaugeInput``), while
+# ``_GaugeInput`` is a user-authored class registered under its natural name.
+# The two service classes differ only in method declaration order.
+class _GaugeInput(BaseModel):
+    level: int
+
+
+class _Gauge(BaseModel):
+    reading: str
+
+
+class _GaugeCalibrateFirstService(UseCaseService):
+    @query
+    async def read(cls) -> _Gauge:
+        ...
+
+    @query
+    async def calibrate(cls, payload: _Gauge) -> int:
+        ...
+
+    @query
+    async def set_level(cls, level: _GaugeInput) -> int:
+        ...
+
+
+class _GaugeLevelFirstService(UseCaseService):
+    @query
+    async def read(cls) -> _Gauge:
+        ...
+
+    @query
+    async def set_level(cls, level: _GaugeInput) -> int:
+        ...
+
+    @query
+    async def calibrate(cls, payload: _Gauge) -> int:
         ...
 
 
