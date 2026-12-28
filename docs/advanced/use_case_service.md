@@ -3,7 +3,7 @@
 Define business logic once as a service class — serve it to both MCP (AI agents) and FastAPI (REST API) without duplication.
 
 ```
-UseCaseService subclass ──┬── MCP server (AI agents, four-layer progressive discovery)
+UseCaseService subclass ──┬── MCP server (AI agents, progressive discovery)
                          └── FastAPI routes (auto-generated POST endpoints)
 ```
 
@@ -48,7 +48,7 @@ class SprintService(UseCaseService):
 
 ## Step 2: Expose to MCP
 
-Wrap your services in an MCP server. The 3.0+ entry point is `create_use_case_graphql_mcp_server` — it generates a real GraphQL schema from your `UseCaseService` signatures and exposes it through a four-layer progressive-disclosure MCP:
+Wrap your services in an MCP server. The 3.0+ entry point is `create_use_case_graphql_mcp_server` — it generates a real GraphQL schema from your `UseCaseService` signatures and exposes it through a progressive-disclosure MCP: app metadata is published in the initialization `instructions`, and three tools cover discovery and execution.
 
 ```python
 from nexusx.use_case import UseCaseAppConfig, create_use_case_graphql_mcp_server
@@ -66,20 +66,21 @@ mcp = create_use_case_graphql_mcp_server(
 mcp.run()  # stdio mode
 ```
 
-### How the four layers work
+### How app discovery works
 
-AI agents explore your API progressively — they start broad, then drill into specifics:
+The server publishes app metadata (`name`, `description`, service count) in the MCP initialization `instructions`. AI agents then explore your API progressively — they start broad, then drill into specifics:
 
-| Tool | Layer | What the agent learns | Response envelope |
-|------|-------|----------------------|-------------------|
-| `list_apps()` | App discovery | "What domains are available?" | `{success, data}` |
-| `describe_compose_schema(app_name)` | Service listing | "What services/methods does this app have?" (compact: no args or return types) | `{success, data}` |
-| `describe_compose_method(app_name, service_name, method_name)` | Method details | Args + return type + an SDL fragment covering the method's transitive closure | `{success, data}` |
-| `compose_query(app_name, query)` | Execution | Run a GraphQL query string, get `{data, errors}` back | `{data, errors}` |
+| Tool | Step | What the agent learns | Response envelope |
+|------|------|----------------------|-------------------|
+| `describe_compose_schema(app_name?)` | Service listing | "What services/methods does this app have?" (compact: no args or return types) | `{success, data}` |
+| `describe_compose_method(app_name?, service_name, method_name)` | Method details | Args + return type + an SDL fragment covering the method's transitive closure | `{success, data}` |
+| `compose_query(app_name?, query)` | Execution | Run a GraphQL query string, get `{data, errors}` back | `{data, errors}` |
+
+When only one app is configured, `app_name` is optional on all three tools and defaults to that app; with multiple apps, pass `app_name`.
 
 ### compose_query example
 
-Layer 3 (`compose_query`) takes standard GraphQL query strings — agents compose multi-service queries with field selection in a single round-trip:
+`compose_query` takes standard GraphQL query strings — agents compose multi-service queries with field selection in a single round-trip:
 
 ```graphql
 {
@@ -98,7 +99,7 @@ Layer 3 (`compose_query`) takes standard GraphQL query strings — agents compos
 
 The response is GraphQL-standard `{data, errors}`. Field projection means only requested fields come back — agents can shave response size by selecting fewer fields.
 
-**Introspection queries (`__schema` / `__type` / `__typename`) are rejected in Layer 3** to keep MCP responses compact — agents use Layers 1 and 2 for schema discovery instead. For a GraphQL HTTP endpoint that services introspection (GraphiQL), use `compose_introspect` directly; see the `demo/use_case/graphql_server.py` example.
+**Introspection queries (`__schema` / `__type` / `__typename`) are rejected in `compose_query`** to keep MCP responses compact — agents use `describe_compose_schema` and `describe_compose_method` for schema discovery instead. For a GraphQL HTTP endpoint that services introspection (GraphiQL), use `compose_introspect` directly; see the `demo/use_case/graphql_server.py` example.
 
 ### Migration from 2.x
 
@@ -183,7 +184,7 @@ OpenAPI documentation is generated automatically — visit `/docs` to see the in
 
 - `UseCaseService` subclasses expose async methods with `@query` and `@mutation`
 - Method docstrings become schema and MCP discovery descriptions
-- `create_use_case_graphql_mcp_server` creates a four-layer progressive-discovery GraphQL MCP service
+- `create_use_case_graphql_mcp_server` creates a progressive-disclosure GraphQL MCP service (app directory in initialization instructions + three tools)
 - `create_use_case_router` generates FastAPI POST routes from the same service class
 - Body parameters become request body; `FromContext` parameters are injected via `context_extractor`
 

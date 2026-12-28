@@ -64,7 +64,7 @@ config = UseCaseAppConfig(
 
 ## create_use_case_graphql_mcp_server
 
-使用 `create_use_case_graphql_mcp_server` 创建 UseCase 服务的 MCP 服务端，支持多应用和四层渐进式披露。会从 `UseCaseService` 签名自动生成真正的 GraphQL schema（兼容 GraphiQL）；Layer 3 接收标准 GraphQL 查询字符串。
+使用 `create_use_case_graphql_mcp_server` 创建 UseCase 服务的 MCP 服务端，支持多应用与渐进式披露（app 目录在初始化 instructions 中 + 三个工具）。会从 `UseCaseService` 签名自动生成真正的 GraphQL schema（兼容 GraphiQL）；`compose_query` 接收标准 GraphQL 查询字符串。
 
 ```python
 from nexusx.use_case import create_use_case_graphql_mcp_server, UseCaseAppConfig
@@ -90,12 +90,15 @@ mcp = create_use_case_graphql_mcp_server(
 
 ### 生成的 MCP 工具
 
+app 元数据（`name`、`description`、服务数量）与调用方传入的 `instructions` 一起发布在 MCP 初始化 `instructions` 中。
+
 | 工具 | 说明 | 响应信封 |
 |------|------|---------|
-| `list_apps()` | 列出所有可用应用 | `{success, data}` |
-| `describe_compose_schema(app_name)` | 应用下 service + 方法紧凑列表（不含参数和返回类型） | `{success, data}` |
-| `describe_compose_method(app_name, service_name, method_name)` | 参数表 + 返回类型 + SDL 片段（含返回类型的传递闭包） | `{success, data}` |
-| `compose_query(app_name, query)` | 执行 GraphQL 查询字符串 | `{data, errors}`（GraphQL 标准） |
+| `describe_compose_schema(app_name?)` | 应用下 service + 方法紧凑列表（不含参数和返回类型） | `{success, data}` |
+| `describe_compose_method(app_name?, service_name, method_name)` | 参数表 + 返回类型 + SDL 片段（含返回类型的传递闭包） | `{success, data}` |
+| `compose_query(app_name?, query)` | 执行 GraphQL 查询字符串 | `{data, errors}`（GraphQL 标准） |
+
+只配置一个应用时，三个工具的 `app_name` 均可省略并默认使用该应用；配置多个应用时必填，省略会返回 `app_name_required`。
 
 ### Schema 结构（固定三层）
 
@@ -113,11 +116,11 @@ type Mutation {  # 仅当存在 @mutation 方法时
 }
 ```
 
-### Layer 3 执行约定
+### `compose_query` 执行约定
 
 - 接收标准 GraphQL 查询字符串（如 `{ SprintService { list_sprints { id title owner { name } } } }`）
 - 字段投影：只返回请求的字段（基于 `subset.build_subset_model`）
-- **拒绝内省**（`__schema` / `__type` / `__typename`）—— 用 Layer 1/2 发现 schema。保持 MCP 响应紧凑。
+- **拒绝内省**（`__schema` / `__type` / `__typename`）—— 用 `describe_compose_schema` / `describe_compose_method` 发现 schema。保持 MCP 响应紧凑。
 - **不在外层套 `Resolver()`** —— service 方法自己负责 Resolver 调用（需要时在方法体内 `Resolver().resolve(dtos)`）
 - `@query` 方法并发（`asyncio.gather`）；`@mutation` 方法按查询顺序串行
 

@@ -44,22 +44,23 @@ mcp.run()                     # 默认 stdio；HTTP 场景传 transport="sse"
 
 ## Step 3：agent 如何发现你的应用
 
-服务器注册四个工具，构成一条下钻链：
+app 元数据（`name`、`description`、服务数量）发布在 MCP 初始化
+`instructions` 中。服务器注册三个工具，构成一条下钻链：
 
 ```text
-list_apps
-    -> describe_compose_schema(app_name)
-        -> describe_compose_method(app_name, service_name, method_name)
-            -> compose_query(app_name, query)
+describe_compose_schema
+    -> describe_compose_method(service_name, method_name)
+        -> compose_query(query)
 ```
 
-1. **`list_apps`** —— app 名 + 一行描述。极紧凑；agent 先选 app，大块
-   内容此时还没进 context。
-2. **`describe_compose_schema(app_name)`** —— 一个 app 的服务与方法列表，
+服务器只暴露单个 app 时，三个工具的 `app_name` 都可省略，默认使用该
+app；配置多个 app 时需要传 `app_name`。
+
+1. **`describe_compose_schema(app_name?)`** —— 一个 app 的服务与方法列表，
    仍然紧凑。
-3. **`describe_compose_method(...)`** —— 单个方法的完整签名与返回 SDL，
+2. **`describe_compose_method(app_name?, service_name, method_name)`** —— 单个方法的完整签名与返回 SDL，
    只在 agent 真要用时才拉取。
-4. **`compose_query(app_name, query)`** —— 执行。
+3. **`compose_query(app_name?, query)`** —— 执行。
 
 ## Step 4：查询语法
 
@@ -110,7 +111,7 @@ mcp = create_use_case_graphql_mcp_server(
 )
 ```
 
-agent 在 `list_apps` 里同时看到两个 app，按需下钻。
+agent 在初始化 `instructions` 里同时看到两个 app，并按需传 `app_name` 下钻。
 
 ## Compose MCP vs. entity-first MCP
 
@@ -119,7 +120,7 @@ nexusx 提供两层 MCP，回答不同的问题：
 |  | Compose MCP（本页） | [entity-first MCP](mcp_service.md) |
 |---|---|---|
 | 暴露什么 | `UseCaseService` 方法（操作图） | SQLModel 实体 + 自动查询（数据图） |
-| 发现方式 | 四工具渐进披露 | Schema 工具 + query/mutation 执行 |
+| 发现方式 | 三工具渐进披露 + 初始化 instructions 中的 app 目录 | Schema 工具 + query/mutation 执行 |
 | 最适合 | 调用业务能力的 agent | 探索原始数据关系的 agent |
 | 接入 | `UseCaseAppConfig` + 一个工厂 | `create_single_app_mcp_server(base, ...)` |
 

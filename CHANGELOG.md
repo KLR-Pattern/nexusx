@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **UseCase compose MCP publishes the app directory in initialization `instructions` and no longer exposes the `list_apps` tool.** `create_use_case_graphql_mcp_server` now appends app metadata (`name`, `description`, service count) to the MCP initialize `instructions` (caller-supplied `instructions` come first) and exposes three tools: `describe_compose_schema`, `describe_compose_method`, and `compose_query`.
+- **`app_name` is optional when the server exposes a single UseCase app.** Omitted on `describe_compose_schema`, `describe_compose_method`, or `compose_query`, it defaults to that app; multi-app servers still require it and return `app_name_required` when omitted. Explicit unknown app names still return `app_not_found` (case-insensitive lookup preserved).
+
 ## 7.1.3
 
 ### Fixed

@@ -1,11 +1,11 @@
-"""Tests for ``nexusx.use_case.compose_executor`` (User Story 2 — Layer 3).
+"""Tests for ``nexusx.use_case.compose_executor`` (User Story 2 — compose_query).
 
-Covers FR-004a (no outer Resolver wrap), FR-006 (Layer 3 contract),
+Covers FR-004a (no outer Resolver wrap), FR-006 (execution contract),
 FR-008 (introspection rejection), and the executor's happy paths and
 error paths.
 
 These tests exercise ``execute_compose_query`` directly (no MCP layer).
-``test_compose_mcp_server.py`` covers the 4-layer MCP server end-to-end.
+``test_compose_mcp_server.py`` covers the progressive-disclosure MCP server end-to-end.
 """
 
 from __future__ import annotations

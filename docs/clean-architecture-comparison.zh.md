@@ -237,7 +237,7 @@ nexusx 的 `UseCaseService` 模式实现了业务逻辑与交付的完全解耦�
 
 1. **四面统一生成**：一套 SQLModel 实体 + UseCaseService 业务方法 → 自动生成 GraphQL + REST + MCP + CLI
 2. **声明式响应组装**：DefineSubset 定义"要什么"，Resolver + ErManager 自动解决"怎么拿"
-3. **MCP 作为一等公民**：AI Agent 可通过四层渐进式披露（list_apps → describe_compose_schema → describe_compose_method → compose_query）发现和调用 API，这在其他框架中完全没有
+3. **MCP 作为一等公民**：AI Agent 可通过渐进式披露（app 目录随初始化 instructions 下发，随后 describe_compose_schema → describe_compose_method → compose_query）发现和调用 API，这在其他框架中完全没有
 4. **模型驱动的契约生成**：从 SQLModel 实体自动生成 GraphQL SDL 和 OpenAPI spec，作为前后端协作的单一来源
 
 ### 需要注意的取舍

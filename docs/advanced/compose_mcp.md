@@ -45,22 +45,25 @@ mcp.run()                     # stdio by default; pass transport="sse" for HTTP
 
 ## Step 3: How the agent discovers your app
 
-The server registers four tools, forming a drill-down chain:
+App metadata (`name`, `description`, service count) is published in the MCP
+initialization `instructions`. The server registers three tools, forming a
+drill-down chain:
 
 ```text
-list_apps
-    -> describe_compose_schema(app_name)
-        -> describe_compose_method(app_name, service_name, method_name)
-            -> compose_query(app_name, query)
+describe_compose_schema
+    -> describe_compose_method(service_name, method_name)
+        -> compose_query(query)
 ```
 
-1. **`list_apps`** — app names + one-line descriptions. Compact; the agent
-   picks an app before anything large enters context.
-2. **`describe_compose_schema(app_name)`** — the services and methods of one
+When the server exposes a single app, `app_name` may be omitted on all three
+tools and defaults to that app; with multiple apps, pass `app_name`.
+
+1. **`describe_compose_schema(app_name?)`** — the services and methods of one
    app, still compact.
-3. **`describe_compose_method(...)`** — one method's full signature and return
-   SDL, fetched only when the agent is about to use it.
-4. **`compose_query(app_name, query)`** — execute.
+2. **`describe_compose_method(app_name?, service_name, method_name)`** — one
+   method's full signature and return SDL, fetched only when the agent is about
+   to use it.
+3. **`compose_query(app_name?, query)`** — execute.
 
 ## Step 4: Query syntax
 
@@ -114,7 +117,8 @@ mcp = create_use_case_graphql_mcp_server(
 )
 ```
 
-The agent sees both apps in `list_apps` and drills into whichever it needs.
+The agent sees both apps in the initialization `instructions` and passes
+`app_name` to drill into whichever it needs.
 
 ## Compose MCP vs. entity-first MCP
 
@@ -123,7 +127,7 @@ nexusx ships two MCP layers; they answer different questions:
 |  | Compose MCP (this page) | [Entity-first MCP](mcp_service.md) |
 |---|---|---|
 | Exposes | `UseCaseService` methods (operation graph) | SQLModel entities + auto queries (data graph) |
-| Discovery | 4-tool progressive disclosure | Schema tool + query/mutation execution |
+| Discovery | 3-tool progressive disclosure + app directory in initialization instructions | Schema tool + query/mutation execution |
 | Best for | Agents invoking business capabilities | Agents exploring raw data relationships |
 | Setup | `UseCaseAppConfig` + one factory | `create_single_app_mcp_server(base, ...)` |
 

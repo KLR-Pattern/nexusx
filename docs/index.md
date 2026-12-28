@@ -21,7 +21,7 @@ home:
           text: "MCP is a first-class protocol: strongly typed, GraphQL under the hood. Three capabilities make an API agent-friendly:"
           bullets:
             - text: "<strong>See what data exists</strong> (field awareness) — the schema describes every type, field, and relationship with exact names and types, so an agent always knows what the data looks like and what it can query"
-            - text: "<strong>Explore the API piece by piece</strong> (progressive disclosure) — list_apps → describe_compose_schema → describe_compose_method → compose_query; the schema enters context slice by slice, never as one dump"
+            - text: "<strong>Explore the API piece by piece</strong> (progressive disclosure) — the app directory rides MCP initialization instructions, then describe_compose_schema → describe_compose_method → compose_query; the schema enters context slice by slice, never as one dump"
             - text: "<strong>Fetch only what is needed</strong> (field selection) — an agent picks the exact fields; one call returns the full nested data tree with only what was asked"
             - {label: "MCP & context efficiency →", ref: "mcp-context-efficiency"}
         - icon: "🧑‍💻"

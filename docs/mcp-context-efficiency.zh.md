@@ -35,14 +35,13 @@ REST 包装的 MCP 没法一次拿。agent 只能一层层串：调 `list_review
 
 ### 渐进披露（来源 1）
 
-nexusx 不把所有 tool 定义全量灌进 context，而是让 agent 按需下钻：
+app 元数据（`name`、`description`、服务数量）发布在 MCP 初始化的 `instructions` 中。nexusx 不把所有 tool 定义全量灌进 context，而是让 agent 按需下钻：
 
-1. `list_apps`——有哪些应用 / 服务（名字 + 一句描述）；
-2. `describe_compose_schema`——某服务暴露了哪些方法（仍紧凑）；
-3. `describe_compose_method`——某方法的完整签名和返回类型（SDL）；
-4. `compose_query`——执行。
+1. `describe_compose_schema`——某服务暴露了哪些方法（仍紧凑）；
+2. `describe_compose_method`——某方法的完整签名和返回类型（SDL）；
+3. `compose_query`——执行。
 
-每层只返回 agent 要的那一小段。多数时候 agent 在第 1、2 层就能决定要不要继续，真正用到的才下钻到签名和执行。tool 定义从「全量预灌」变成「按需加载」。
+每个工具只返回 agent 要的那一小段。服务器只暴露一个 app 时，`app_name` 可省略，默认使用该 app；配置多个 app 时，agent 从初始化 instructions 里选择目标。tool 定义从「全量预灌」变成「按需加载」。
 
 ### 字段选择（来源 2）
 
@@ -100,7 +99,7 @@ class SprintService(UseCaseService):
 
 这三部分对应三个机制：
 
-- **渐进披露 = 服务（第 3 段）**：`SprintService` + `@query` 方法在 MCP 上暴露成 `list_apps → describe_compose_schema → describe_compose_method → compose_query`，用不到的方法连签名都不进 context。
+- **渐进披露 = 服务（第 3 段）**：`SprintService` + `@query` 方法在 MCP 上暴露成 `describe_compose_schema → describe_compose_method → compose_query`（app 目录在初始化 instructions 中），用不到的方法连签名都不进 context。
 - **字段选择 = `__subset__`（第 2 段）**：`UserSummary.__subset__ = (User, ("id","name"))` 把对外字段钉死成 id/name，`email`、`password_hash` 等列根本不在边界里。
 - **一棵树 + 批量加载 = DTO 嵌套关系 + 实体 `Relationship`（第 1+2 段）**：`SprintSummary.tasks` / `TaskSummary.owner` 匹配实体的 `Relationship(...)`，nexusx 自动下钻、用 DataLoader 批量加载。查询次数随深度，不随行数。
 
@@ -114,16 +113,16 @@ nexusx 吃的是实体里已有的关系元数据——你不用重新描述「�
 
 拿电商例子——agent 回答「产品 1 的评价有没有差评？谁写的？」：
 
-**① `list_apps`** → `[{"name": "catalog", "description": "商品目录与评价"}]`。一条紧凑描述进 context，agent 选了 `catalog`。
+初始化 `instructions` 中发布了 catalog 应用的条目（`name` + 描述），所以 agent 在第一次工具调用前就知道有 `catalog` 可用。
 
-**② `describe_compose_schema(app: "catalog")`**：
+**① `describe_compose_schema(app_name: "catalog")`**：
 ```
 → ProductService { product(id): ProductDetail,  top_rated(): [ProductDetail] }
   ReviewService  { by_product(product_id): [ReviewDetail] }
 ```
 agent 锁定 `ProductService.product(id)`。
 
-**③ `describe_compose_method(app, service, method)`**：
+**② `describe_compose_method(app_name, service_name, method_name)`**：
 ```
 → product(id: Int!): ProductDetail
   ProductDetail { id name reviews: [Review!]! }
@@ -133,7 +132,7 @@ agent 锁定 `ProductService.product(id)`。
 ```
 完整类型链可见——`product → reviews → comments → author` 路径、每层字段、参数类型。
 
-**④ `compose_query`** —— 一条嵌套 selection：
+**③ `compose_query`** —— 一条嵌套 selection：
 ```
 { ProductService { product(id: 1) {
     name
@@ -142,7 +141,7 @@ agent 锁定 `ProductService.product(id)`。
 ```
 返回一棵完整树，只含选中字段；`password_hash` 这类内部列不出现。底层按层批量加载——4 层关联、几次批量查询，不是 4 轮往返拼 id。
 
-三个 context 压力来源在这一次交互里全被处理：①–③ 是渐进披露，④ 是一条嵌套 selection（返回小 + 一棵树 + 批量加载）。
+三个 context 压力来源在这一次交互里全被处理：①–② 是渐进披露，③ 是一条嵌套 selection（返回小 + 一棵树 + 批量加载）。
 
 ---
 

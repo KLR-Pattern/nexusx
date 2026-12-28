@@ -1,16 +1,18 @@
-"""4-layer progressive-disclosure MCP server on top of UseCase compose schemas.
+"""Progressive-disclosure MCP server on top of UseCase compose schemas.
 
 Entry point: ``create_use_case_graphql_mcp_server(apps, name) -> FastMCP``.
 
-Layer 0 ``list_apps`` — discover apps.
-Layer 1 ``describe_compose_schema`` — service + method overview (compact).
-Layer 2 ``describe_compose_method`` — single method detail (args + return type + SDL fragment).
-Layer 3 ``compose_query`` — execute GraphQL query, return ``{data, errors}``.
+App metadata (name, description, service count) is published in the FastMCP
+initialization ``instructions``. Three tools expose the compose surface:
+
+- ``describe_compose_schema`` — service + method overview (compact).
+- ``describe_compose_method`` — single method detail (args + return type + SDL fragment).
+- ``compose_query`` — execute GraphQL query, return ``{data, errors}``.
 
 Response envelope split (spec FR-007):
-- Layers 0–2 return ``{success, data}`` / ``{success, error, error_type}``
+- Discovery tools return ``{success, data}`` / ``{success, error, error_type}``
   (matches existing ``mcp/types/errors.py`` helpers).
-- Layer 3 returns graphql-standard ``{data, errors}``.
+- ``compose_query`` returns graphql-standard ``{data, errors}``.
 
 Note: This module builds its own internal app registry (``_ComposeAppEntry``)
 rather than reusing ``UseCaseManager``. The legacy manager is shared with
@@ -130,6 +132,47 @@ class _ComposeAppEntry:
     schema: ComposeSchema
 
 
+def _service_label(count: int) -> str:
+    return "service" if count == 1 else "services"
+
+
+def _build_app_directory(registry: dict[str, _ComposeAppEntry]) -> str:
+    """Build the app directory published in MCP initialization instructions."""
+    entries = list(registry.values())
+    if not entries:
+        return "This MCP server exposes no UseCase apps."
+    if len(entries) == 1:
+        entry = entries[0]
+        description = f" — {entry.config.description}" if entry.config.description else ""
+        count = len(entry.config.services)
+        return (
+            f"UseCase app: '{entry.config.name}'{description} "
+            f"({count} {_service_label(count)}). "
+            "describe_compose_schema, describe_compose_method, and compose_query "
+            "accept an optional app_name; omit it to use this app."
+        )
+    lines = [
+        "UseCase apps (pass app_name to describe_compose_schema, "
+        "describe_compose_method, and compose_query):"
+    ]
+    for entry in entries:
+        description = f" — {entry.config.description}" if entry.config.description else ""
+        count = len(entry.config.services)
+        lines.append(
+            f"- {entry.config.name}{description} ({count} {_service_label(count)})"
+        )
+    return "\n".join(lines)
+
+
+def _merge_instructions(
+    user_instructions: str | None, registry: dict[str, _ComposeAppEntry]
+) -> str:
+    app_directory = _build_app_directory(registry)
+    if user_instructions:
+        return f"{user_instructions}\n\n{app_directory}"
+    return app_directory
+
+
 def create_use_case_graphql_mcp_server(
     apps: list[UseCaseAppConfig],
     name: str = "nexusx UseCase GraphQL API",
@@ -137,7 +180,10 @@ def create_use_case_graphql_mcp_server(
     confirm_mutations: bool = False,
     instructions: str | None = None,
 ) -> FastMCP:
-    """Create a 4-layer progressive-disclosure MCP server.
+    """Create a progressive-disclosure MCP server.
+
+    App metadata (name, description, service count) is published in the MCP
+    initialization ``instructions`` together with any caller-supplied guide.
 
     Args:
         apps: One or more ``UseCaseAppConfig``. Each app's ``ComposeSchema`` is
@@ -152,12 +198,10 @@ def create_use_case_graphql_mcp_server(
             executes. Clients that did not declare elicitation capability
             (embedded agents with empty capabilities) pass through ungated —
             fail-open, demo scope; a spec'd contract layer fails closed.
-        instructions: Usage guide agents receive with the ``initialize``
-            handshake (MCP protocol field) — a short map of the domains and
-            how to query. Clients inject it into the conversation once per
-            connection, before any tool call. Keep it under ~120 tokens
-            (resident context for the whole session). ``None`` (default)
-            sends nothing.
+        instructions: Optional usage guide agents receive with the
+            ``initialize`` handshake (MCP protocol field). The auto-generated
+            app directory is appended after this guide. Keep the custom guide
+            short — instructions are resident context for the whole session.
 
     Returns:
         ``FastMCP`` instance.
@@ -184,8 +228,10 @@ def create_use_case_graphql_mcp_server(
             schema=build_compose_schema(app_config),
         )
 
-    mcp: FastMCP = FastMCP(name, instructions=instructions)
-    _register_list_apps(mcp, registry)
+    mcp: FastMCP = FastMCP(
+        name,
+        instructions=_merge_instructions(instructions, registry),
+    )
     _register_describe_compose_schema(mcp, registry)
     _register_describe_compose_method(mcp, registry)
     _register_compose_query(mcp, registry, confirm_mutations=confirm_mutations)
@@ -203,38 +249,30 @@ def _get_app(registry: dict[str, _ComposeAppEntry], name: str) -> _ComposeAppEnt
     return None
 
 
-# ---------------------------------------------------------------------------
-# Layer 0 — list_apps
-# ---------------------------------------------------------------------------
-
-
-def _register_list_apps(mcp: FastMCP, registry: dict[str, _ComposeAppEntry]) -> None:
-    @mcp.tool(annotations=read_only())
-    def list_apps() -> dict[str, Any]:
-        """List all available UseCase applications registered on this server.
-
-        Returns a compact app directory. For per-app schema discovery, call
-        ``describe_compose_schema(app_name=...)`` next.
-        """
-        apps_payload = [
-            {
-                "name": entry.config.name,
-                "description": entry.config.description or "",
-                "services_count": len(entry.config.services),
-            }
-            for entry in registry.values()
-        ]
-        return create_success_response({
-            "apps": apps_payload,
-            "hint": (
-                "Call describe_compose_schema(app_name=...) to see services "
-                "and methods for an app."
-            ),
-        })
+def _resolve_app(
+    registry: dict[str, _ComposeAppEntry], app_name: str | None
+) -> tuple[_ComposeAppEntry | None, tuple[str, MCPErrors] | None]:
+    """Resolve ``app_name``, defaulting to the sole app when omitted."""
+    if app_name is None:
+        if len(registry) == 1:
+            return next(iter(registry.values())), None
+        return None, (
+            "app_name is required when multiple apps are configured. "
+            f"Available: {list(registry.keys())}. "
+            "See the server instructions for available apps.",
+            MCPErrors.APP_NAME_REQUIRED,
+        )
+    entry = _get_app(registry, app_name)
+    if entry is None:
+        return None, (
+            f"App '{app_name}' not found. Available: {list(registry.keys())}.",
+            MCPErrors.APP_NOT_FOUND,
+        )
+    return entry, None
 
 
 # ---------------------------------------------------------------------------
-# Layer 1 — describe_compose_schema
+# describe_compose_schema
 # ---------------------------------------------------------------------------
 
 
@@ -242,19 +280,17 @@ def _register_describe_compose_schema(
     mcp: FastMCP, registry: dict[str, _ComposeAppEntry]
 ) -> None:
     @mcp.tool(annotations=read_only())
-    def describe_compose_schema(app_name: str) -> dict[str, Any]:
+    def describe_compose_schema(app_name: str | None = None) -> dict[str, Any]:
         """List services and methods for an app.
 
         Compact: only name / kind (query|mutation) / description per method.
         For parameter and return type details, call
         ``describe_compose_method(app_name=..., service_name=..., method_name=...)``.
+        When only one app is configured, ``app_name`` may be omitted.
         """
-        entry = _get_app(registry, app_name)
-        if entry is None:
-            return create_error_response(
-                f"App '{app_name}' not found. Available: {list(registry.keys())}.",
-                MCPErrors.APP_NOT_FOUND,
-            )
+        entry, error = _resolve_app(registry, app_name)
+        if error is not None:
+            return create_error_response(error[0], error[1])
 
         services_payload: list[dict[str, Any]] = []
         for service_cls in entry.config.services:
@@ -292,7 +328,7 @@ def _register_describe_compose_schema(
 
 
 # ---------------------------------------------------------------------------
-# Layer 2 — describe_compose_method
+# describe_compose_method
 # ---------------------------------------------------------------------------
 
 
@@ -301,9 +337,9 @@ def _register_describe_compose_method(
 ) -> None:
     @mcp.tool(annotations=read_only())
     def describe_compose_method(
-        app_name: str,
         service_name: str,
         method_name: str,
+        app_name: str | None = None,
     ) -> dict[str, Any]:
         """Get detailed info for a single method: args, return type, and an SDL fragment.
 
@@ -311,13 +347,11 @@ def _register_describe_compose_method(
         ``{Service}Mutation``) type plus the transitive closure of the return
         type's DTO / enum / scalar dependencies — enough to formulate a
         ``compose_query`` call without loading the full schema.
+        When only one app is configured, ``app_name`` may be omitted.
         """
-        entry = _get_app(registry, app_name)
-        if entry is None:
-            return create_error_response(
-                f"App '{app_name}' not found. Available: {list(registry.keys())}.",
-                MCPErrors.APP_NOT_FOUND,
-            )
+        entry, error = _resolve_app(registry, app_name)
+        if error is not None:
+            return create_error_response(error[0], error[1])
 
         service_cls = next(
             (s for s in entry.config.services if s.__name__ == service_name),
@@ -378,7 +412,7 @@ def _arg_to_dict(a: Any) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Layer 3 — compose_query
+# compose_query
 # ---------------------------------------------------------------------------
 
 # Guard-pattern constants (SEP-2322). ``request_state`` is an opaque
@@ -467,10 +501,10 @@ def _register_compose_query(
 
     @mcp.tool(annotations=exec_annotations)
     async def compose_query(
-        app_name: str,
         query: str,
         ctx: Context,
         variables: dict[str, Any] | None = None,
+        app_name: str | None = None,
     ) -> dict[str, Any]:
         """Execute a GraphQL query against an app's UseCase compose schema.
 
@@ -497,17 +531,14 @@ def _register_compose_query(
         the values are missing. Variable default values
         (``$t: String = "x"``) are not applied — pass every declared variable
         explicitly.
+
+        When only one app is configured, ``app_name`` may be omitted.
         """
-        entry = _get_app(registry, app_name)
-        if entry is None:
+        entry, error = _resolve_app(registry, app_name)
+        if error is not None:
             return {
                 "data": None,
-                "errors": [{
-                    "message": (
-                        f"App '{app_name}' not found. "
-                        f"Available: {list(registry.keys())}."
-                    ),
-                }],
+                "errors": [{"message": error[0]}],
             }
 
         # AI mutation safety (contract layer): a mutation from a
