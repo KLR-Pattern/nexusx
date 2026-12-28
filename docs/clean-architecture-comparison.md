@@ -237,7 +237,7 @@ nexusx's `UseCaseService` pattern achieves complete decoupling of business logic
 
 1. **Four-surface unified generation**: one set of SQLModel entities + UseCaseService business methods → auto-generated GraphQL + REST + MCP + CLI
 2. **Declarative response assembly**: DefineSubset specifies "what"; Resolver + ErManager automatically handle "how"
-3. **MCP as a first-class citizen**: AI agents can discover and invoke APIs through four-layer progressive disclosure (list_apps → describe_compose_schema → describe_compose_method → compose_query) — completely absent from other frameworks
+3. **MCP as a first-class citizen**: AI agents can discover and invoke APIs through progressive disclosure (app directory in initialization instructions, then describe_compose_schema → describe_compose_method → compose_query) — completely absent from other frameworks
 4. **Model-driven contract generation**: auto-generates GraphQL SDL and OpenAPI spec from SQLModel entities as the single source of truth for front-end/back-end collaboration
 
 ### Trade-offs to Be Aware Of

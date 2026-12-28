@@ -71,7 +71,7 @@ config = UseCaseAppConfig(
 
 ## create_use_case_graphql_mcp_server
 
-Create an MCP server for UseCase services with multi-app support and four-layer progressive disclosure. Generates a real GraphQL schema (introspection-compatible, GraphiQL-friendly) from `UseCaseService` signatures; Layer 3 accepts standard GraphQL query strings.
+Create an MCP server for UseCase services with multi-app support and progressive disclosure (app directory in initialization instructions + three tools). Generates a real GraphQL schema (introspection-compatible, GraphiQL-friendly) from `UseCaseService` signatures; `compose_query` accepts standard GraphQL query strings.
 
 ```python
 from nexusx.use_case import create_use_case_graphql_mcp_server, UseCaseAppConfig
@@ -97,12 +97,15 @@ mcp = create_use_case_graphql_mcp_server(
 
 ### Generated MCP Tools
 
+App metadata (`name`, `description`, service count) is published in the MCP initialization `instructions` together with any caller-supplied `instructions`.
+
 | Tool | Description | Response envelope |
 |------|-------------|-------------------|
-| `list_apps()` | List all available apps | `{success, data}` |
-| `describe_compose_schema(app_name)` | Compact service+method listing (no args/return types) | `{success, data}` |
-| `describe_compose_method(app_name, service_name, method_name)` | Args + return type + SDL fragment (transitive closure of return type) | `{success, data}` |
-| `compose_query(app_name, query)` | Execute GraphQL query string | `{data, errors}` (GraphQL standard) |
+| `describe_compose_schema(app_name?)` | Compact service+method listing (no args/return types) | `{success, data}` |
+| `describe_compose_method(app_name?, service_name, method_name)` | Args + return type + SDL fragment (transitive closure of return type) | `{success, data}` |
+| `compose_query(app_name?, query)` | Execute GraphQL query string | `{data, errors}` (GraphQL standard) |
+
+When only one app is configured, `app_name` may be omitted on all three tools and defaults to that app; with multiple apps it is required and omission returns `app_name_required`.
 
 ### Schema structure (fixed three layers)
 
@@ -120,7 +123,7 @@ type Mutation {  # only when @mutation methods exist
 }
 ```
 
-### Layer 3 execution contract
+### `compose_query` execution contract
 
 - Accepts standard GraphQL query strings (e.g. `{ SprintService { list_sprints { id title owner { name } } } }`)
 - Field projection: only requested fields are returned (via `subset.build_subset_model`)

@@ -91,7 +91,8 @@ async def execute_compose_query(
 ) -> dict[str, Any]:
     """Execute a UseCase compose query, returning graphql-standard ``{data, errors}``.
 
-    Layer-3 entry point of the 4-layer progressive-disclosure MCP. ``app`` and
+    ``compose_query`` execution entry point of the progressive-disclosure MCP.
+    ``app`` and
     ``schema`` are pre-built by the MCP server factory (eager construction at
     startup); ``context`` is the dict returned by ``app.context_extractor``.
 

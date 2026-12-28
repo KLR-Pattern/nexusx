@@ -86,11 +86,16 @@ def _compose(instructions: str | None):
 class TestInstructionsPassThrough:
     async def test_compose_surface_sends_instructions(self):
         async with Client(_compose(_GUIDE)) as c:
-            assert c.instructions == _GUIDE
+            assert c.instructions is not None
+            assert c.instructions.startswith(f"{_GUIDE}\n\n")
+            assert "inst" in c.instructions
+            assert "optional app_name" in c.instructions
 
-    async def test_compose_surface_default_sends_nothing(self):
+    async def test_compose_surface_default_sends_app_directory(self):
         async with Client(_compose(None)) as c:
-            assert c.instructions is None
+            assert c.instructions is not None
+            assert "inst" in c.instructions
+            assert "1 service" in c.instructions
 
     async def test_multi_app_surface_sends_instructions(self):
         if not _HAS_SQLMODEL:  # pragma: no cover

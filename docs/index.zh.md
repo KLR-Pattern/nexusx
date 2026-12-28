@@ -21,7 +21,7 @@ home:
           text: "MCP 是一等公民协议：强类型，底层是 GraphQL。三个能力让 API 对 Agent 友好："
           bullets:
             - text: "<strong>看得见有什么数据</strong>（字段信息感知）—— schema 精确描述每个类型、字段与关系，Agent 始终知道数据长什么样、能查什么"
-            - text: "<strong>一步步摸清 API</strong>（渐进披露）—— list_apps → describe_compose_schema → describe_compose_method → compose_query，schema 按需分片进入上下文，不必一次性全量加载"
+            - text: "<strong>一步步摸清 API</strong>（渐进披露）—— app 目录随 MCP 初始化 instructions 下发，随后 describe_compose_schema → describe_compose_method → compose_query，schema 按需分片进入上下文，不必一次性全量加载"
             - text: "<strong>要什么取什么</strong>（字段选择）—— Agent 指定所需字段，一次调用返回完整嵌套的数据树，且只要所求内容"
             - {label: "MCP 与 context 效率 →", ref: "mcp-context-efficiency"}
         - icon: "🧑‍💻"

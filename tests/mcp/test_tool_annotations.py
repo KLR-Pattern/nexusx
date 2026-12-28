@@ -194,7 +194,7 @@ class TestComposeServerAnnotations:
             ],
             name="ann-compose",
         )
-        for name in ("list_apps", "describe_compose_schema", "describe_compose_method"):
+        for name in ("describe_compose_schema", "describe_compose_method"):
             assert _hints(mcp, name) == (True, None), name
 
     def test_query_only_services_execution_tool_is_read_only(self):

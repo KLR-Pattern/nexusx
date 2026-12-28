@@ -568,16 +568,17 @@ mcp = create_use_case_graphql_mcp_server(
 mcp.run()
 ```
 
-AI agents discover the application progressively:
+AI agents receive the app directory (`name`, `description`, service count) in
+the MCP initialization `instructions`, then discover the application progressively:
 
 ```text
-list_apps
-    -> describe_compose_schema
-        -> describe_compose_method
-            -> compose_query
+describe_compose_schema
+    -> describe_compose_method
+        -> compose_query
 ```
 
-Instead of loading a full GraphQL introspection document into the model context,
+When the server exposes a single app, `app_name` is optional on these tools
+(omitted → that app); with multiple apps, pass `app_name`. Instead of loading a full GraphQL introspection document into the model context,
 the agent asks for the application, service, and method details it needs.
 
 ### CLI

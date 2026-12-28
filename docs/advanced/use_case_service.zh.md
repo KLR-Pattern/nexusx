@@ -5,7 +5,7 @@
 ## 设计理念
 
 ```
-UseCaseService 子类 ──┬── MCP server（AI 代理，四层渐进式发现）
+UseCaseService 子类 ──┬── MCP server（AI 代理，渐进式发现）
                       └── FastAPI routes（REST API，OpenAPI 文档）
 ```
 
@@ -47,7 +47,7 @@ class SprintService(UseCaseService):
 
 ## 暴露到 MCP
 
-3.0+ 的入口是 `create_use_case_graphql_mcp_server` —— 从 `UseCaseService` 签名自动生成真正的 GraphQL schema，再通过四层渐进披露 MCP 暴露：应用发现 → schema 总览 → 方法详情 → GraphQL 执行。
+3.0+ 的入口是 `create_use_case_graphql_mcp_server` —— 从 `UseCaseService` 签名自动生成真正的 GraphQL schema，再通过渐进披露 MCP 暴露：app 元数据发布在初始化 `instructions` 中，三个工具负责 schema 总览 → 方法详情 → GraphQL 执行。
 
 ```python
 from nexusx.use_case import UseCaseAppConfig, create_use_case_graphql_mcp_server
@@ -67,16 +67,19 @@ mcp.run()  # stdio 模式
 
 ### MCP 工具
 
+服务器在 MCP 初始化 `instructions` 中发布 app 元数据（`name`、`description`、服务数量），并提供三个工具：
+
 | 工具 | 用途 | 响应信封 |
 |------|------|---------|
-| `list_apps()` | 发现可用应用 | `{success, data}` |
-| `describe_compose_schema(app_name)` | 应用下 service + 方法紧凑列表（不含参数和返回类型） | `{success, data}` |
-| `describe_compose_method(app_name, service_name, method_name)` | 参数表 + 返回类型 + SDL 片段（含返回类型传递闭包） | `{success, data}` |
-| `compose_query(app_name, query)` | 执行 GraphQL 查询字符串 | `{data, errors}`（GraphQL 标准） |
+| `describe_compose_schema(app_name?)` | 应用下 service + 方法紧凑列表（不含参数和返回类型） | `{success, data}` |
+| `describe_compose_method(app_name?, service_name, method_name)` | 参数表 + 返回类型 + SDL 片段（含返回类型传递闭包） | `{success, data}` |
+| `compose_query(app_name?, query)` | 执行 GraphQL 查询字符串 | `{data, errors}`（GraphQL 标准） |
+
+只配置一个应用时，三个工具的 `app_name` 都可以省略，默认使用该应用；配置多个应用时需要传入 `app_name`。
 
 ### compose_query 示例
 
-Layer 3（`compose_query`）接收标准 GraphQL 查询字符串，agent 可以在一个 round-trip 里组合多 service 查询 + 字段选择：
+`compose_query` 接收标准 GraphQL 查询字符串，agent 可以在一个 round-trip 里组合多 service 查询 + 字段选择：
 
 ```graphql
 {
@@ -95,7 +98,7 @@ Layer 3（`compose_query`）接收标准 GraphQL 查询字符串，agent 可以�
 
 返回是 GraphQL 标准的 `{data, errors}`。字段投影意味着只返回请求的字段——agent 可以通过少选字段来压缩响应。
 
-**内省查询（`__schema` / `__type` / `__typename`）在 Layer 3 被拒绝**，以保持 MCP 响应紧凑——agent 应该用 Layer 1/2 发现 schema。如果需要一个处理内省的 GraphQL HTTP endpoint（GraphiQL 友好），直接用 `compose_introspect`；完整示例见 `demo/use_case/graphql_server.py`。
+**内省查询（`__schema` / `__type` / `__typename`）在 `compose_query` 中被拒绝**，以保持 MCP 响应紧凑——agent 应该用 `describe_compose_schema` / `describe_compose_method` 发现 schema。如果需要一个处理内省的 GraphQL HTTP endpoint（GraphiQL 友好），直接用 `compose_introspect`；完整示例见 `demo/use_case/graphql_server.py`。
 
 ### 从 2.x 迁移
 
@@ -105,7 +108,7 @@ Layer 3（`compose_query`）接收标准 GraphQL 查询字符串，agent 可以�
 
 - `UseCaseService` 子类通过 `@query` 和 `@mutation` 暴露异步业务方法
 - 未装饰的方法以及以下划线 `_` 开头的方法不会被暴露
-- `create_use_case_graphql_mcp_server` 创建四层渐进披露的 GraphQL MCP 服务
+- `create_use_case_graphql_mcp_server` 创建渐进披露的 GraphQL MCP 服务（初始化 instructions 中的 app 目录 + 三个工具）
 - 方法的 docstring 成为 AI 代理看到的 schema 与 MCP 发现描述
 
 ## 下一步

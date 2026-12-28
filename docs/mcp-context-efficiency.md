@@ -35,14 +35,13 @@ A REST-wrapped MCP cannot do this in one call. The agent must chain: call `list_
 
 ### Progressive disclosure (source 1)
 
-Instead of dumping every tool definition into context upfront, nexusx lets the agent drill down on demand:
+App metadata (`name`, `description`, service count) is published in the MCP initialization `instructions`. Instead of dumping every tool definition into context upfront, nexusx lets the agent drill down on demand:
 
-1. `list_apps` — which apps/services exist (name + one-line description);
-2. `describe_compose_schema` — which methods a service exposes (still compact);
-3. `describe_compose_method` — one method's full signature and return type (SDL);
-4. `compose_query` — execute.
+1. `describe_compose_schema` — which methods a service exposes (still compact);
+2. `describe_compose_method` — one method's full signature and return type (SDL);
+3. `compose_query` — execute.
 
-Each layer returns only the small slice the agent asked for. Most of the time the agent decides by layer 1 or 2 whether to continue; only what it actually uses drills down to signatures and execution. Tool definitions move from "preload everything" to "load on demand".
+Each tool returns only the small slice the agent asked for. When a server exposes one app, `app_name` is optional and defaults to that app; with multiple apps, the agent selects one from the initialization instructions. Tool definitions move from "preload everything" to "load on demand".
 
 ### Field selection (source 2)
 
@@ -100,7 +99,7 @@ class SprintService(UseCaseService):
 
 These three parts map onto the three mechanisms:
 
-- **Progressive disclosure = the service (section 3)**. `SprintService` + `@query` methods are exposed over MCP as `list_apps → describe_compose_schema → describe_compose_method → compose_query`. Methods the agent doesn't use never put their signatures into context.
+- **Progressive disclosure = the service (section 3)**. `SprintService` + `@query` methods are exposed over MCP as `describe_compose_schema → describe_compose_method → compose_query` (app directory in initialization instructions). Methods the agent doesn't use never put their signatures into context.
 - **Field selection = `__subset__` (section 2)**. `UserSummary.__subset__ = (User, ("id","name"))` pins the exposed fields to id/name; columns like `email` or `password_hash` are not in the boundary at all.
 - **Tree + batched loading = nested DTO relationships + entity `Relationship` (sections 1 + 2)**. `SprintSummary.tasks` / `TaskSummary.owner` match the entity's `Relationship(...)`, so nexusx auto-resolves them and batch-loads via DataLoader. Query count scales with depth, not row count.
 
@@ -114,16 +113,16 @@ nexusx consumes the relationship metadata your entities already define — you d
 
 Take the e-commerce example — an agent answering "did product 1 get any bad reviews, and who wrote them?":
 
-**① `list_apps`** → `[{"name": "catalog", "description": "Product catalog and reviews"}]`. One compact description enters context; the agent picks `catalog`.
+The initialization `instructions` publish the catalog app entry (`name` + description), so the agent knows `catalog` is available before its first tool call.
 
-**② `describe_compose_schema(app: "catalog")`**:
+**① `describe_compose_schema(app_name: "catalog")`**:
 ```
 → ProductService { product(id): ProductDetail,  top_rated(): [ProductDetail] }
   ReviewService  { by_product(product_id): [ReviewDetail] }
 ```
 The agent locks onto `ProductService.product(id)`.
 
-**③ `describe_compose_method(app, service, method)`**:
+**② `describe_compose_method(app_name, service_name, method_name)`**:
 ```
 → product(id: Int!): ProductDetail
   ProductDetail { id name reviews: [Review!]! }
@@ -133,7 +132,7 @@ The agent locks onto `ProductService.product(id)`.
 ```
 The full type chain is visible — the `product → reviews → comments → author` path, fields at each level, parameter types.
 
-**④ `compose_query`** — one nested selection:
+**③ `compose_query`** — one nested selection:
 ```
 { ProductService { product(id: 1) {
     name
@@ -142,7 +141,7 @@ The full type chain is visible — the `product → reviews → comments → aut
 ```
 Back comes the whole tree, only the selected fields; internal columns like `password_hash` never appear. Under the hood it batch-loads by level — four levels of relationships, a handful of batched queries, not four round trips stitching ids.
 
-All three sources of context pressure are handled in one interaction: steps ①–③ are progressive disclosure, step ④ is one nested selection (smaller response, one tree, batched loading).
+All three sources of context pressure are handled in one interaction: steps ①–② are progressive disclosure, step ③ is one nested selection (smaller response, one tree, batched loading).
 
 ---
 

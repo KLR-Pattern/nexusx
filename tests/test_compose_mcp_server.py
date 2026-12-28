@@ -1,9 +1,8 @@
-"""Tests for ``nexusx.use_case.compose_mcp_server`` (User Story 2 — Layers 0–2).
+"""Tests for ``nexusx.use_case.compose_mcp_server``.
 
-Exercises the 4-layer progressive-disclosure MCP server via ``call_tool``,
-mirroring how an MCP client consumes the server. Layer 3 (``compose_query``)
-is also covered here for envelope verification (the executor's behavior is
-covered in ``test_compose_executor.py``).
+Exercises the progressive-disclosure UseCase MCP server via ``call_tool``,
+mirroring how an MCP client consumes the server: app metadata from
+initialization instructions, then schema/method discovery and execution.
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ import json
 from typing import Annotated, Any
 
 import pytest
+from fastmcp import Client
 from pydantic import BaseModel
 
 from nexusx.decorator import mutation, query
@@ -98,31 +98,108 @@ async def _call(mcp_server: Any, tool_name: str, args: dict[str, Any]) -> dict[s
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Layer 0 — list_apps
+# Initialization instructions + app routing
 # ──────────────────────────────────────────────────────────────────────
 
 
-class TestLayer0ListApps:
-    async def test_returns_success_envelope(self, mcp_server) -> None:
-        data = await _call(mcp_server, "list_apps", {})
-        assert data["success"] is True
-        assert "data" in data
+class TestInstructionsAndAppRouting:
+    async def test_instructions_publish_app_directory(self, mcp_server) -> None:
+        async with Client(mcp_server) as client:
+            instructions = client.instructions
+            tools = {tool.name for tool in await client.list_tools()}
+        assert instructions is not None
+        assert "project" in instructions
+        assert "Project management" in instructions
+        assert "admin" in instructions
+        assert "Admin app" in instructions
+        assert "app_name" in instructions
+        assert tools == {
+            "describe_compose_schema",
+            "describe_compose_method",
+            "compose_query",
+        }
 
-    async def test_lists_all_apps_with_metadata(self, mcp_server) -> None:
-        data = await _call(mcp_server, "list_apps", {})
-        app_names = [a["name"] for a in data["data"]["apps"]]
-        assert app_names == ["project", "admin"]
-        for entry in data["data"]["apps"]:
-            assert "services_count" in entry
-            assert "description" in entry
+    async def test_multi_app_requires_app_name(self, mcp_server) -> None:
+        for tool, args in (
+            ("describe_compose_schema", {}),
+            (
+                "describe_compose_method",
+                {"service_name": "UserService", "method_name": "get_user"},
+            ),
+        ):
+            data = await _call(mcp_server, tool, args)
+            assert data["success"] is False
+            assert data["error_type"] == "app_name_required"
+            assert "project" in data["error"]
+            assert "admin" in data["error"]
 
-    async def test_hint_points_to_describe_compose_schema(self, mcp_server) -> None:
-        data = await _call(mcp_server, "list_apps", {})
-        assert "describe_compose_schema" in data["data"]["hint"]
+        data = await _call(
+            mcp_server,
+            "compose_query",
+            {"query": "{ UserService { list_users { id } } }"},
+        )
+        assert data["data"] is None
+        assert "app_name is required" in data["errors"][0]["message"]
+
+    async def test_single_app_app_name_is_optional(self) -> None:
+        mcp = create_use_case_graphql_mcp_server(
+            apps=[
+                UseCaseAppConfig(
+                    name="project",
+                    services=[UserService, TaskService],
+                    description="Project management",
+                )
+            ]
+        )
+        async with Client(mcp) as client:
+            instructions = client.instructions
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            schema_result = await client.call_tool("describe_compose_schema", {})
+            method_result = await client.call_tool(
+                "describe_compose_method",
+                {"service_name": "UserService", "method_name": "get_user"},
+            )
+            query_result = await client.call_tool(
+                "compose_query",
+                {"query": "{ UserService { list_users { id name } } }"},
+            )
+        assert instructions is not None
+        assert "optional app_name" in instructions
+        assert "2 services" in instructions
+        assert {
+            name: set(tool.input_schema.get("required", []))
+            for name, tool in tools.items()
+        } == {
+            "describe_compose_schema": set(),
+            "describe_compose_method": {"service_name", "method_name"},
+            "compose_query": {"query"},
+        }
+        schema_data = json.loads(schema_result.content[0].text)
+        method_data = json.loads(method_result.content[0].text)
+        query_data = json.loads(query_result.content[0].text)
+        assert schema_data["success"] is True
+        assert method_data["success"] is True
+        assert query_data["errors"] == []
+        assert query_data["data"] == {
+            "UserService": {
+                "list_users": [
+                    {"id": 1, "name": "Alice"},
+                    {"id": 2, "name": "Bob"},
+                ]
+            }
+        }
+
+    async def test_single_app_wrong_app_name_still_rejected(self) -> None:
+        mcp = create_use_case_graphql_mcp_server(
+            apps=[UseCaseAppConfig(name="project", services=[UserService])]
+        )
+        data = await _call(mcp, "describe_compose_schema", {"app_name": "nope"})
+        assert data["success"] is False
+        assert data["error_type"] == "app_not_found"
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Layer 1 — describe_compose_schema
+# describe_compose_schema
 # ──────────────────────────────────────────────────────────────────────
 
 
@@ -163,7 +240,7 @@ class TestLayer1DescribeSchema:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Layer 2 — describe_compose_method
+# describe_compose_method
 # ──────────────────────────────────────────────────────────────────────
 
 
@@ -240,7 +317,7 @@ class TestLayer2DescribeMethod:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Layer 3 — compose_query (envelope verification)
+# compose_query (envelope verification)
 # ──────────────────────────────────────────────────────────────────────
 
 
@@ -251,7 +328,7 @@ class TestLayer3ComposeQuery:
             "compose_query",
             {"app_name": "project", "query": "{ UserService { list_users { id name } } }"},
         )
-        # Layer 3 returns {data, errors}, NOT {success, data}.
+        # compose_query returns {data, errors}, NOT {success, data}.
         assert "data" in data
         assert "errors" in data
         assert "success" not in data
@@ -381,7 +458,7 @@ class TestLayer3ComposeQuery:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# FromContext plumbing through Layer 3
+# FromContext plumbing through compose_query
 # ──────────────────────────────────────────────────────────────────────
 
 
