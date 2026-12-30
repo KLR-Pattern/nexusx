@@ -510,9 +510,10 @@ def _register_compose_query(
 
         Returns graphql-standard ``{data, errors}``. ``data`` is nested by
         service then method (e.g. ``{TaskService: {list_tasks: [...]}}``).
-        Introspection queries (``__schema``, ``__type``, ``__typename``) are
-        rejected — use ``describe_compose_schema`` and
-        ``describe_compose_method`` for schema discovery.
+        Introspection queries (``__schema``, ``__type``) and the
+        ``__typename`` meta-field are rejected — use
+        ``describe_compose_schema`` and ``describe_compose_method`` for
+        schema discovery.
 
         When the server runs with mutation confirmation, a mutation call
         first returns an input-required ask naming the mutation fields

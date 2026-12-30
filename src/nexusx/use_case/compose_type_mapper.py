@@ -51,6 +51,11 @@ from nexusx.use_case.compose_schema import (
     non_null,
 )
 from nexusx.use_case.context import is_from_context_annotation as _is_from_context_annotation
+from nexusx.use_case.dto_fields import (
+    computed_field_type,
+    dto_computed_fields,
+    output_field_excluded,
+)
 
 __all__ = [
     "ComposeTypeMapper",
@@ -381,8 +386,18 @@ class ComposeTypeMapper:
         )
         self._registry[name] = stub
         self._by_python_id[id(cls)] = stub
+        # Output OBJECT types mirror the serialized DTO surface
+        # (model_dump() / FastAPI response_model): a ``Field(exclude=True)``
+        # field is omitted, and ``@computed_field`` properties are included
+        # (pydantic-resolve #333 port). Input OBJECTs keep the model_fields
+        # surface and never expose computed fields.
         fields = tuple(
-            self._build_field_info(fname, ftype, cls) for fname, ftype in _iter_field_types(cls)
+            self._build_field_info(fname, ftype, cls)
+            for fname, ftype in _iter_field_types(cls)
+            if not output_field_excluded(cls.model_fields.get(fname))
+        ) + tuple(
+            self._build_computed_field_info(cname, cls)
+            for cname in dto_computed_fields(cls)
         )
         finalized = dataclasses.replace(stub, fields=fields)
         self._registry[name] = finalized
@@ -495,6 +510,26 @@ class ComposeTypeMapper:
         self._registry[name] = finalized
         # Intentionally NOT updating _by_python_id — it tracks OBJECT only.
         return name
+
+    def _build_computed_field_info(
+        self, field_name: str, cls: type[BaseModel]
+    ) -> ComposeField:
+        """Build a ``ComposeField`` for one ``@computed_field`` property.
+
+        Computed fields are part of the serialized output (``model_dump()`` /
+        response_model) but absent from ``model_fields``; their annotation
+        comes from ``ComputedFieldInfo.return_type`` (with a wrapped-property
+        fallback). A computed field returning a nested DTO registers that DTO
+        for sub-selection through the same ``map_python_type`` recursion.
+        """
+        computed = dto_computed_fields(cls)[field_name]
+        field_type = computed_field_type(computed)
+        description = getattr(computed, "description", None)
+        return ComposeField(
+            name=field_name,
+            type_ref=self.map_python_type(field_type),
+            description=describe_literal_values(description, field_type),
+        )
 
     def _build_input_field_info(
         self, field_name: str, field_type: Any, cls: type[BaseModel]

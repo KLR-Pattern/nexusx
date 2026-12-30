@@ -464,6 +464,39 @@ def _registry_cache(registry: Any, name: str) -> dict[Any, Any] | None:
     return caches.setdefault(name, {})
 
 
+def _iter_flattened_list_items(value: Any) -> Any:
+    """Yield leaf items of a (possibly nested) list, depth-first, L-to-R.
+
+    Port of pydantic-resolve ``iter_flattened_list_items`` (#331). ``list``
+    is the recursive transparent container (aligned with the static
+    annotation shelling); a tuple passed at the TOP level keeps the
+    historical one-level behavior (its items are visited, but tuples
+    nested inside a list are yielded as-is). A list already on the current
+    path is skipped so self-referencing lists terminate, while the same
+    list object may still appear in separate branches. Iterative — deep
+    nesting cannot hit ``RecursionError``.
+    """
+    if not isinstance(value, (list, tuple)):
+        yield value
+        return
+
+    active = {id(value)} if isinstance(value, list) else set()
+    frames = [(id(value), iter(value))]
+    while frames:
+        seq_id, it = frames[-1]
+        for item in it:
+            if isinstance(item, list):
+                if id(item) in active:
+                    continue
+                active.add(id(item))
+                frames.append((id(item), iter(item)))
+                break
+            yield item
+        else:
+            frames.pop()
+            active.discard(seq_id)
+
+
 def _clear_resolver_caches() -> None:
     """Clear all resolver-level caches. For testing only."""
     _class_meta_cache.clear()
@@ -1211,7 +1244,7 @@ class Resolver:
         if isinstance(root, (list, tuple)):
             items = [
                 _WorkItem(n, parent=None, ancestor_context={}, collector_snapshot={})
-                for n in root
+                for n in _iter_flattened_list_items(root)
                 if isinstance(n, BaseModel)
             ]
         elif isinstance(root, BaseModel):
@@ -1318,14 +1351,17 @@ class Resolver:
             # 4. Build next level
             next_items: list[_WorkItem] = []
 
-            # 4a. Children from resolve_* results
+            # 4a. Children from resolve_* results. Nested lists are
+            #     transparent containers: leaf models are flattened
+            #     depth-first, left-to-right into this BFS level (port of
+            #     pydantic-resolve #331).
             for (ln, _field_name, _attr_name), result in zip(
                 resolve_jobs, resolve_outputs, strict=True,
             ):
                 _item, _meta, new_ctx, _snap = ln
                 parent_node = ln[0].node
                 if isinstance(result, (list, tuple)):
-                    for r in result:
+                    for r in _iter_flattened_list_items(result):
                         if isinstance(r, BaseModel):
                             next_items.append(_WorkItem(
                                 r, parent_node, new_ctx, {},
@@ -1350,7 +1386,10 @@ class Resolver:
                     if val is None:
                         continue
                     if is_list:
-                        for c in val:
+                        # Nested lists are transparent containers here too —
+                        # a ``list[list[Model]]`` field flattens its leaf
+                        # models into this level (pydantic-resolve #331).
+                        for c in _iter_flattened_list_items(val):
                             next_items.append(_WorkItem(
                                 c, node, new_ctx, {},
                             ))

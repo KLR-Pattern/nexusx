@@ -274,8 +274,9 @@ class TestIntrospectionRejection:
         [
             "{ __schema { types { name } } }",
             "{ __type(name: \"UserSummary\") { name } }",
-            "{ UserService { list_users { __typename } } }",
             "{ __schema }",
+            "{ s: __schema { types { name } } }",
+            "{ ...F } fragment F on Query { __type(name: \"X\") { name } }",
         ],
     )
     async def test_introspection_queries_rejected(
@@ -296,15 +297,91 @@ class TestIntrospectionRejection:
             "{ __type(name: \"X\") { name } }"
         ) is True
 
-    def test_is_introspection_query_detects_typename_nested(self) -> None:
-        assert is_introspection_query("{ A { b { __typename } } }") is True
+    def test_is_introspection_query_detects_alias_at_root(self) -> None:
+        # Aliases change the response key, not the field identity.
+        assert is_introspection_query("{ s: __schema { name } }") is True
+
+    def test_is_introspection_query_detects_root_fragment_spread(self) -> None:
+        assert is_introspection_query(
+            "{ ...F } fragment F on Query { __schema { name } }"
+        ) is True
+
+    def test_is_introspection_query_ignores_nested_typename(self) -> None:
+        # Root-level-only detection (pydantic-resolve #334): __typename is a
+        # meta-field valid on any selection set, not an introspection query.
+        assert is_introspection_query("{ A { b { __typename } } }") is False
+
+    def test_is_introspection_query_ignores_root_typename(self) -> None:
+        assert is_introspection_query("{ __typename }") is False
+
+    def test_is_introspection_query_ignores_nested_schema(self) -> None:
+        # __schema is only valid at the root; a nested field of that name is
+        # an unknown data field, not introspection routing.
+        assert is_introspection_query("{ A { b { __schema } } }") is False
 
     def test_is_introspection_query_negative_for_regular_query(self) -> None:
         assert is_introspection_query("{ A { b { c } } }") is False
 
+    def test_is_introspection_query_ignores_schema_in_comment(self) -> None:
+        assert is_introspection_query("# __schema everywhere\n{ A { b } }") is False
+
+    def test_is_introspection_query_ignores_schema_in_string_literal(self) -> None:
+        assert is_introspection_query(
+            '{ A { b(arg: "__schema") } }'
+        ) is False
+
     def test_is_introspection_query_negative_for_invalid_syntax(self) -> None:
         # Invalid syntax returns False (parse error → executor surfaces it instead).
         assert is_introspection_query("not even graphql") is False
+
+
+class TestTypenameMetaFieldRejection:
+    """``__typename`` is not introspection — it gets its own rejection.
+
+    Routing only looks at root-level ``__schema`` / ``__type``; a document
+    carrying ``__typename`` anywhere (root, DTO depth, fragment) is rejected
+    upfront with one actionable message instead of per-level unknown-field
+    errors (port of pydantic-resolve #334).
+    """
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "{ __typename }",
+            "{ UserService { list_users { __typename } } }",
+            "{ t: __typename }",
+            "{ UserService { list_users { ...F } } } "
+            "fragment F on UserSummary { __typename }",
+        ],
+    )
+    async def test_typename_rejected_with_dedicated_hint(
+        self, app, schema, query: str
+    ) -> None:
+        result = await execute_compose_query(app, schema, query)
+        assert result["data"] is None
+        assert len(result["errors"]) == 1
+        msg = result["errors"][0]["message"]
+        assert "__typename meta-field is not supported" in msg
+        assert "describe_compose_schema" in msg
+
+    def test_typename_in_unspread_fragment_not_rejected(self) -> None:
+        # An unspread fragment never executes; its fields don't count.
+        from graphql import parse
+
+        from nexusx.utils.root_fields import document_contains_field
+
+        document = parse(
+            "{ A { b } } fragment Unused on X { __typename }"
+        )
+        assert document_contains_field(document, "__typename") is False
+
+    def test_typename_in_string_literal_not_rejected(self) -> None:
+        from graphql import parse
+
+        from nexusx.utils.root_fields import document_contains_field
+
+        document = parse('{ A { b(arg: "__typename") } }')
+        assert document_contains_field(document, "__typename") is False
 
 
 # ──────────────────────────────────────────────────────────────────────

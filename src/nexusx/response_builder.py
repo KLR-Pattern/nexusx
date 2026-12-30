@@ -245,6 +245,7 @@ def _build_model_uncached(
         entity, selection,
         resolver=ERFieldResolver(relation_entity_resolver, federation_namespace),
         model_name=model_name,
+        allow_typename=True,
     )
 
 
@@ -469,7 +470,10 @@ def _validate_and_dump(
 
     try:
         validated = model.model_validate(data)
-        return validated.model_dump(mode="json")
+        # by_alias=True exposes the synthetic __typename fields' GraphQL
+        # response keys (serialization_alias); regular subset fields carry
+        # no aliases, so this is a no-op for them (pydantic-resolve #334).
+        return validated.model_dump(mode="json", by_alias=True)
     except Exception:
         # Fallback: return filtered data directly. This hides model/value shape
         # mismatches (e.g. a list value against a single-model field) — log it

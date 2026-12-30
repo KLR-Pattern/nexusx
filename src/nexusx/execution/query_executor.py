@@ -225,6 +225,12 @@ class QueryExecutor:
                     )
                     continue
 
+                # __typename on the root operation type (Query/Mutation).
+                # Aliases are honored via group_key (response key).
+                if entity_name == "__typename":
+                    data[group_key] = group_suffix
+                    continue
+
                 method_group = grouped_methods.get(entity_name)
 
                 # Selected an entity group without any method subselection.
@@ -321,6 +327,13 @@ class QueryExecutor:
                 continue
             method_name = method_node.name.value
             response_key = _node_key(method_node)
+
+            # __typename on the entity group type ({Entity}Query / …).
+            # Resolves even under mutation fail-stop — it is metadata, not a
+            # mutation. Aliases are honored via response_key.
+            if method_name == "__typename":
+                entity_data[response_key] = f"{entity_name}{group_suffix}"
+                continue
 
             if group_failed:
                 # fail-stop (mutations): skipped keys stay null + flagged.
@@ -419,9 +432,15 @@ class QueryExecutor:
                         is_pagination_root=is_pagination_root, scope=scope,
                     )
 
-                # Serialize
+                # Serialize. Pagination roots pass their package type name
+                # so __typename selections on the wrapper resolve.
                 entity_data[response_key] = self._serialize(
-                    result, entity, field_sel
+                    result,
+                    entity,
+                    field_sel,
+                    wrapper_type_name=(
+                        pag_root.package_name if is_pagination_root else None
+                    ),
                 )
 
             except Exception as e:
@@ -606,6 +625,10 @@ class QueryExecutor:
                 _pagination_intent_error(path[-1] if path else type_label, path)
             )
         for key, child in sel.sub_fields.items():
+            # __typename on the package wrapper ({Target}Result / …) —
+            # resolved at serialization, not an entity field.
+            if child.name == "__typename":
+                continue
             if key == "pagination":
                 continue
             if key == "items":
@@ -657,7 +680,10 @@ class QueryExecutor:
         ok = True
 
         for fname, sub in sel.sub_fields.items():
-            if fname == "__typename":
+            # __typename is valid on any entity type; alias allowed (the
+            # synthetic field lives in the response model, keyed by the
+            # response key — port of pydantic-resolve #334).
+            if sub.name == "__typename":
                 continue
             if fname in model_fields:
                 continue
@@ -956,6 +982,7 @@ class QueryExecutor:
         result: Any,
         entity: type[SQLModel],
         field_sel: FieldSelection | None,
+        wrapper_type_name: str | None = None,
     ) -> Any:
         """Serialize result to JSON-compatible dict.
 
@@ -966,25 +993,35 @@ class QueryExecutor:
         filtered data with a logged warning (see
         ``response_builder._validate_and_dump``); this method adds no further
         fallback or retry on top of that.
+
+        ``wrapper_type_name`` carries the GraphQL type name of a paginated
+        root's package (``{Entity}{Field}PagePackage``) so ``__typename``
+        selections on it resolve (pydantic-resolve #334 port).
         """
         if result is None:
             return None
 
         if isinstance(result, list):
-            return [self._serialize_item(item, entity, field_sel) for item in result]
+            return [
+                self._serialize_item(item, entity, field_sel, wrapper_type_name)
+                for item in result
+            ]
 
-        return self._serialize_item(result, entity, field_sel)
+        return self._serialize_item(result, entity, field_sel, wrapper_type_name)
 
     def _serialize_item(
         self,
         item: Any,
         entity: type[SQLModel],
         field_sel: FieldSelection | None,
+        wrapper_type_name: str | None = None,
     ) -> dict[str, Any]:
         """Serialize a single entity or page result to dict."""
         if isinstance(item, PaginatedPackage):
             # A page_by_<key>_in root returns per-key packages; serialize specially.
-            return self._serialize_paginated_package(item, entity, field_sel)
+            return self._serialize_paginated_package(
+                item, entity, field_sel, wrapper_type_name
+            )
         if isinstance(item, dict):
             return item
 
@@ -1003,6 +1040,7 @@ class QueryExecutor:
         pkg: PaginatedPackage,
         entity: type[SQLModel],
         field_sel: FieldSelection | None,
+        wrapper_type_name: str | None = None,
     ) -> dict[str, Any]:
         """Serialize a paginated root's per-key package ``{fk, items, pagination}``.
 
@@ -1010,11 +1048,21 @@ class QueryExecutor:
         ``items`` holds entity instances (serialized with the items sub-selection);
         ``pagination`` is filtered by the client's selection. (US1: scalar items;
         US2/T014 adds recursion into items' relationships via BFS.)
+
+        ``__typename`` selections on the package resolve to
+        ``wrapper_type_name`` (the root's ``{Entity}{Field}PagePackage`` type,
+        or the ``{Entity}Result`` convention when unknown); on the nested
+        pagination object they resolve to ``"Pagination"`` (pydantic-resolve
+        #334 port).
         """
         result: dict[str, Any] = {}
         sub = (
             field_sel.sub_fields if field_sel and field_sel.sub_fields else {}
         )
+        # __typename on the package wrapper (Result-level).
+        for key, sel in sub.items():
+            if sel.name == "__typename":
+                result[key] = wrapper_type_name or f"{entity.__name__}Result"
         items_sel = sub.get("items")
         if items_sel is not None:
             items = pkg.items
@@ -1036,9 +1084,14 @@ class QueryExecutor:
             else:
                 pag_dict = dict(pagination)
             if pag_sub:
-                result["pagination"] = {
+                pag_result = {
                     k: v for k, v in pag_dict.items() if k in pag_sub
                 }
+                # __typename on the Pagination object (aliases included).
+                for key, sel in pag_sub.items():
+                    if sel.name == "__typename":
+                        pag_result[key] = "Pagination"
+                result["pagination"] = pag_result
             else:
                 result["pagination"] = pag_dict
         # Carry through the per-key fk field (KeyedPaginatedPackage only).

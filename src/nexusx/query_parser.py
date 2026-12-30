@@ -58,10 +58,14 @@ def find_nested_alias(sel: FieldSelection) -> tuple[str, str] | None:
     node (e.g. ``"owner.reviews"``); ``field_name`` is the ORIGINAL field
     name of the aliased node (``child.name``), so error messages can render
     ``'reviews' aliased to 'r'`` instead of the bare alias key.
+
+    ``__typename`` selections are exempt (pydantic-resolve #334 port): the
+    meta-field resolves via synthetic response-model fields, so an alias on
+    it (``t: __typename``) projects correctly instead of mis-projecting.
     """
     def _walk(selection: FieldSelection) -> tuple[str, str] | None:
         for key, child in (selection.sub_fields or {}).items():
-            if child.alias is not None:
+            if child.alias is not None and child.name != "__typename":
                 return key, child.name
             deeper = _walk(child)
             if deeper is not None:

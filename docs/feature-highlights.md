@@ -153,10 +153,12 @@ But `total_count` requires `COUNT(*)`, which on a million-row table can be an or
 **How it works**: `create_result_type` in `src/nexusx/loader/pagination.py` doesn't generate a fixed full `Pagination` type — it shrinks dynamically based on selection:
 
 ```python
-def create_result_type(item_type, pagination_selection=None):
+def create_result_type(item_type, pagination_selection=None, typename_keys=None,
+                       result_type_name=None, pagination_typename_keys=None):
     fields = {"items": (list[item_type], ...)}
-    if pagination_selection:
-        pag_model = _build_pagination_model(pagination_selection)
+    if pagination_selection is not None or pagination_typename_keys:
+        pag_model = _build_pagination_model(pagination_selection or set(),
+                                            pagination_typename_keys)
         fields["pagination"] = (pag_model, ...)
     return create_model(...)
 ```
@@ -164,6 +166,8 @@ def create_result_type(item_type, pagination_selection=None):
 `_build_pagination_model` only includes fields that actually appear in the selection (`has_more` / `total_count`) in the dynamically generated Pydantic model. Downstream, `create_page_one_to_many_loader` reads this shrunk schema when running SQL: if `total_count` isn't in the response model, `COUNT(*)` is skipped entirely — only `has_more` is computed (via the `LIMIT + 1` trick).
 
 **Why it matters**: This is the pagination-specific case of item 4's "selection shrinks throughout," but called out separately because pagination is a high-sensitivity area for GraphQL performance. Standard GraphQL Relay pagination defaults to computing cursor + total_count + has_previous_page + has_next_page — each potentially a separate SQL. Many frameworks, by not distinguishing "what the caller asked" from "what the protocol mandates," end up with pagination metadata overhead exceeding the actual data. nexusx makes metadata computation follow selection too — this is "field selection as first-class citizen" fully implemented in engineering: any field not requested should not appear, from Pydantic model down to SQL.
+
+The same machinery resolves the `__typename` meta-field at every object level — root `Query`/`Mutation`, `{Entity}Query` group types, entity types, nested relationships, and the paginated `{Target}Result` / `Pagination` wrappers above — via synthetic response-model fields (internal name + `serialization_alias`, so aliases like `t: __typename` work too). Client caches that normalize by `__typename` (Apollo, urql) work out of the box.
 
 ---
 
@@ -435,7 +439,7 @@ _INTROSPECTION_REJECTION_HINT = (
 
 Implementation in two steps:
 
-1. **AST-level detection**: `_document_uses_introspection` walks the GraphQL AST before execution; any `__schema` / `__type` / `__typename` field triggers rejection **before method dispatch**. This avoids "dispatch first, fail later" side effects.
+1. **Root-level AST detection**: introspection routing reads the operation's root fields from the AST (root-level fragment spreads expanded) — only a root-level `__schema` / `__type` triggers rejection **before method dispatch**; `__typename` is a meta-field valid on any selection set and is rejected separately with its own hint. This avoids "dispatch first, fail later" side effects, and a data query carrying `__typename` deeper in the tree is never mistaken for an introspection query.
 2. **Dedicated discovery tools**: `describe_compose_schema(app_name)` returns a compact service/method list (one line per method: description + parameter schema + return type); `describe_compose_method(...)` returns detailed schema for a single method. LLMs can discover in stages: `describe_compose_schema` for the overview, then `describe_compose_method` for methods of interest.
 
 `describe_compose_schema`'s output is 5-10x more compact than GraphQL introspection — stripping type-system meta-info (kind, of_type nesting, etc.) and keeping only what's actually useful to the LLM: "what's this method called, what parameters, what return."

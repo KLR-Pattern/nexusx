@@ -127,7 +127,8 @@ type Mutation {  # only when @mutation methods exist
 
 - Accepts standard GraphQL query strings (e.g. `{ SprintService { list_sprints { id title owner { name } } } }`)
 - Field projection: only requested fields are returned (via `subset.build_subset_model`)
-- **Rejects introspection** (`__schema` / `__type` / `__typename`) — use Layers 1/2 for schema discovery. This keeps MCP responses compact.
+- **Output DTO surface mirrors the serialized surface**: `Field(exclude=True)` fields are omitted from the schema and rejected at projection; `@computed_field` properties are selectable (including ones returning nested DTOs). Input objects keep the `model_fields` surface.
+- **Rejects introspection** (root-level `__schema` / `__type`) and the `__typename` meta-field — use `describe_compose_schema` / `describe_compose_method` for schema discovery. This keeps MCP responses compact.
 - **Does NOT wrap results in `Resolver()`** — service methods own Resolver invocation (call `Resolver().resolve(dtos)` inside the method body when needed)
 - Concurrent `@query` methods via `asyncio.gather`; serial `@mutation` methods in query order
 

@@ -98,7 +98,7 @@ mcp.run()  # stdio 模式
 
 返回是 GraphQL 标准的 `{data, errors}`。字段投影意味着只返回请求的字段——agent 可以通过少选字段来压缩响应。
 
-**内省查询（`__schema` / `__type` / `__typename`）在 `compose_query` 中被拒绝**，以保持 MCP 响应紧凑——agent 应该用 `describe_compose_schema` / `describe_compose_method` 发现 schema。如果需要一个处理内省的 GraphQL HTTP endpoint（GraphiQL 友好），直接用 `compose_introspect`；完整示例见 `demo/use_case/graphql_server.py`。
+**内省查询（根级 `__schema` / `__type`）在 `compose_query` 中被拒绝，`__typename` 元字段也有自己的拒绝提示**——以保持 MCP 响应紧凑，agent 应该用 `describe_compose_schema` / `describe_compose_method` 发现 schema。（内省路由只看 operation 根级选择集，携带深层 `__typename` 的数据查询不会被误判为内省。）如果需要一个处理内省的 GraphQL HTTP endpoint（GraphiQL 友好），直接用 `compose_introspect`——它从 AST 解析根级字段，支持根级别名；完整示例见 `demo/use_case/graphql_server.py`。
 
 ### 从 2.x 迁移
 

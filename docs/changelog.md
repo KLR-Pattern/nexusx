@@ -10,6 +10,33 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 > Pre-3.0 history is not included here. See `git log` and the historical tags for changes before 3.0.0.
 
+## 7.3
+
+### 7.3.0 (unreleased) — pydantic-resolve 6.5 借鉴批次：__typename / DTO 面 / 嵌套 list / 内省 AST
+
+> Semver 建议：**minor** —— `__typename` 与 compose DTO 面改动是 SDL/返回面可见变化（仓库惯例升 minor）；内省与嵌套 list 两项单独看是 patch。
+
+- feat（pydantic-resolve #334 移植）:
+  - **`__typename` 在 entity-first GraphQL 路径端到端解析**：在根 `Query`/`Mutation`、`{Entity}Query`/`{Entity}Mutation` 组类型、实体 DTO、嵌套关系、分页 `{Target}Result` 包装（及其内层 `Pagination` 对象）、根 `page_by_<key>_in` 包上选中 `__typename` 都返回对应选择集对象类型的 GraphQL 类型名。原先验证跳过该字段但序列化静默丢弃——验证通过、输出缺键。`__typename` 上的别名（`t: __typename`）生效（合成响应模型字段 + `serialization_alias`；其余嵌套别名仍按 FR-009 拒绝），`response_builder` 最终 dump 改为 `by_alias=True`（对不带别名的常规 subset 字段是 no-op）。Apollo/urql 缓存规范化依赖 `__typename`。
+- fix（pydantic-resolve #334 / #333 / #331 移植）:
+  - **内省路由只看根级**：`is_introspection_query` / `execute_compose_query` 原先把任意深度的任何 `__` 前缀字段都当内省查询，携带深层 `__typename` 的数据查询被整单劫持（经 demo HTTP server 的 `is_introspection_query` → `compose_introspect` 分发时根本到不了执行器）。现在路由从 AST 读取 operation 根级选择集（`nexusx/utils/root_fields.py`，根级 fragment 展开后再判断，别名/注释/字符串字面量均不误判），只有根级 `__schema` / `__type` 算内省；compose 面上 `__typename` 前置用自己的提示拒绝（不是 compose 字段面）。
+  - **`compose_introspect` 从 AST 根级字段分发而非子串匹配**：`{ __type(name: "__schema") { name } }` 不再多吐整个 `__schema` payload；根级别名作为响应键生效（`{ s: __schema { ... } }` 答在 `s` 下，三个字段都支持）；`{ __typename }` 不再泄漏多余的 `"__type": null`（`"__type" in "__typename"` 子串 bug）；注释里或不可解析查询里的 `__schema` 不再触发分发。`query=None` 仍返回完整 schema（GraphiQL 裸 GET）。
+  - **compose 输出 DTO 面遵守 `Field(exclude=True)` 与 `@computed_field`**：输出 OBJECT 类型镜像序列化面（`model_dump()` / FastAPI `response_model`）——excluded 字段从 SDL / 内省 payload 略去且投影时报 unknown field（原先被宣传且可选中）；`@computed_field` 属性纳入并可选中，含返回嵌套 DTO 的 computed 字段（注册子选择）。输入 OBJECT 保持 `model_fields` 面、永不暴露 computed。nexusx 自家 `DefineSubset` 的 `excluded_fields` 就产出 `exclude=True` DTO，宣传面与返回面不一致今天就可达。**SDL 面变化**。
+  - **`Resolver` 在所有运行时子节点收集缝展平嵌套 list**：`resolve_*` 返回 `list[list[Model]]`（或 `list[X]` 字段下的嵌套运行值、嵌套根 list）原先静默丢弃内层模型——它们的 `resolve_*`/`post_*` 钩子从不执行。现在叶子模型深度优先、从左到右收进同一 BFS 层；仅 `list` 递归（与静态注解 shelling 对齐）、顶层 tuple 保持单层历史行为、遍历迭代式（深嵌套不会 `RecursionError`）、按路径环守卫使自引用 list 终止。
+- notes:
+  - `is_introspection_query` 签名与导出不变，语义收窄为「根级 `__schema` / `__type`」；entity-first `GraphQLHandler` 路径本就从 AST 根级分发内省，不受影响。
+  - compose（`compose_query` / `apply_selection`）仍不解析 `__typename`——它不是 compose 字段面；该特性属 entity-first 路径。
+
+## 7.2
+
+### 7.2.0 (2026-12-28)
+
+> **minor** —— UseCase compose MCP 的应用目录从 `list_apps` 工具移入 initialization `instructions`（#174）。
+
+- feat（#174）:
+  - **MCP initialization `instructions` 携带应用目录**：`create_use_case_graphql_mcp_server` 把每个 app 的 `name` / `description` / service 数追加到 initialize `instructions`（调用方传入的 `instructions` 在前），工具面收敛为三个：`describe_compose_schema` / `describe_compose_method` / `compose_query`，`list_apps` 工具移除。
+  - **单 app 服务器 `app_name` 可选**：在 `describe_compose_schema` / `describe_compose_method` / `compose_query` 上省略时默认指向该 app；多 app 仍必填，省略时返回 `app_name_required`；显式未知名仍返回 `app_not_found`（大小写不敏感查找保留）。
+
 ## 7.1
 
 ### 7.1.1 (2026-12-14)

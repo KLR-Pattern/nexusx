@@ -7,10 +7,13 @@ protocol knowledge required.
 
 Routing inside the POST handler:
 - ``is_introspection_query(query)`` → ``compose_introspect(schema, query)``
-  (services ``__schema`` / ``__type`` / ``__typename`` so GraphiQL can boot)
+  (services root-level ``__schema`` / ``__type`` / ``__typename`` so
+  GraphiQL can boot; detection is root-only, so data queries carrying
+  ``__typename`` deeper in the tree still route to the executor)
 - otherwise → ``execute_compose_query(app, schema, query, context, variables)``
-  (real data fetch; ``__schema`` etc. are rejected here per spec FR-008,
-  redirecting clients to the schema-discovery MCP layers when relevant)
+  (real data fetch; root-level ``__schema`` / ``__type`` are rejected here
+  per spec FR-008, and ``__typename`` gets its own explicit rejection —
+  it is not a compose field surface)
 
 Reuses the full Core API demo's services (UserService / TaskService /
 SprintService) — same business logic the MCP demo exposes, just via a

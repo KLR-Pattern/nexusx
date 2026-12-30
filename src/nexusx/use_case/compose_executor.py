@@ -13,10 +13,13 @@ Execution contract (spec FR-004a, research.md R5):
 - After each method returns, results are projected via
   ``subset.build_subset_model`` so only the requested fields are serialized.
 
-Introspection queries (``__schema``, ``__type``, ``__typename``) are rejected
-with a hint pointing to ``describe_compose_schema`` /
-``describe_compose_method`` (spec FR-008). Rejection happens at AST level
-before any service method is invoked.
+Introspection routing is root-level only: a document whose operation root
+selects ``__schema`` / ``__type`` is rejected with a hint pointing to
+``describe_compose_schema`` / ``describe_compose_method`` (spec FR-008).
+The ``__typename`` meta-field is NOT introspection (it is valid on any
+selection set) and is rejected with its own explicit hint — it is not a
+compose field surface. Both checks run at AST level before any service
+method is invoked.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import types
 from collections.abc import Awaitable, Callable
 from typing import Any, Union, get_args, get_origin
 
-from graphql import DocumentNode, FieldNode, OperationDefinitionNode, parse
+from graphql import OperationDefinitionNode, parse
 from pydantic import BaseModel, TypeAdapter
 
 from nexusx.annotation_utils import unwrap_func
@@ -38,6 +41,11 @@ from nexusx.use_case.compose_schema import ComposeSchema
 from nexusx.use_case.compose_type_mapper import is_from_context_annotation
 from nexusx.use_case.selection import build_subset_model
 from nexusx.use_case.types import UseCaseAppConfig
+from nexusx.utils.root_fields import (
+    document_contains_field,
+    document_root_fields,
+    parse_root_fields,
+)
 
 __all__ = [
     "execute_compose_query",
@@ -52,6 +60,20 @@ _INTROSPECTION_REJECTION_HINT = (
     "describe_compose_method(app_name=..., service_name=..., method_name=...) "
     "to discover the schema."
 )
+
+_TYPENAME_REJECTION_HINT = (
+    "The __typename meta-field is not supported via compose_query. "
+    "Use describe_compose_schema(app_name=...) and "
+    "describe_compose_method(app_name=..., service_name=..., method_name=...) "
+    "to discover the schema."
+)
+
+# ``__schema`` / ``__type`` are the only meta-fields valid at the query
+# root operation type — selecting either routes the document to the
+# introspection paths. ``__typename`` is a regular meta-field valid on any
+# composite type and must never trigger that route (port of
+# pydantic-resolve #334).
+_ROOT_INTROSPECTION_FIELDS = frozenset({"__schema", "__type"})
 
 # Appended to variables-contract errors when the query declares a variable
 # default ($t: String = "x"). GraphQL spec would apply the default; nexusx's
@@ -70,16 +92,20 @@ _VARIABLE_DEFAULTS_NOTE = (
 
 
 def is_introspection_query(query: str) -> bool:
-    """Return True if the query references any GraphQL introspection field.
+    """Return True if the query roots select a GraphQL introspection field.
 
-    Detection is AST-level (post ``graphql.parse``) so it survives comments
-    and string literals that merely contain ``__schema`` as text.
+    Detection is root-level only (``__schema`` / ``__type``), AST-based with
+    root-level fragment spreads expanded — comments, string literals and
+    aliases never count. ``__typename`` is deliberately NOT introspection:
+    it is a meta-field valid on any selection set, so a data query carrying
+    it deeper in the tree still routes to the executor.
     """
-    try:
-        document = parse(query)
-    except Exception:  # noqa: BLE001 — invalid query will be re-reported by the executor
+    if not query or not any(name in query for name in _ROOT_INTROSPECTION_FIELDS):
         return False
-    return _document_uses_introspection(document)
+    roots = parse_root_fields(query)
+    if not roots:
+        return False
+    return any(root.name in _ROOT_INTROSPECTION_FIELDS for root in roots)
 
 
 async def execute_compose_query(
@@ -152,9 +178,23 @@ async def execute_compose_query(
             message += _VARIABLE_DEFAULTS_NOTE
         return _error_response(message)
 
-    # 2. Reject introspection (FR-008) before any service call.
-    if _document_uses_introspection(document):
+    # 2. Reject introspection (FR-008) before any service call. Root-level
+    #    __schema / __type only — a data query carrying __typename deeper
+    #    in the tree is NOT an introspection query (it gets its own hint in
+    #    step 2.5), and a nested __-prefixed field flows to normal unknown-
+    #    field validation instead of hijacking the whole document.
+    roots = document_root_fields(document)
+    if roots is not None and any(
+        root.name in _ROOT_INTROSPECTION_FIELDS for root in roots
+    ):
         return _error_response(_INTROSPECTION_REJECTION_HINT)
+
+    # 2.5 Reject the __typename meta-field anywhere in the document. It is
+    #     not a compose field surface; one upfront, actionable message beats
+    #     per-level unknown-service / unknown-field errors (root vs DTO
+    #     depth produce very different messages today).
+    if document_contains_field(document, "__typename"):
+        return _error_response(_TYPENAME_REJECTION_HINT)
 
     # 3. Convert AST → FieldSelection tree (reuses existing QueryParser).
     #    specs/023: keys are response keys; duplicate-key conflicts from the
@@ -701,27 +741,6 @@ def _leaf_model_from_result(result: Any) -> type[BaseModel] | None:
     return None
 
 
-def _document_uses_introspection(document: DocumentNode) -> bool:
-    """Walk every selection in the document, return True if any field name starts with __."""
-    for definition in document.definitions:
-        if isinstance(definition, OperationDefinitionNode):
-            if _selection_set_uses_introspection(definition.selection_set):
-                return True
-    return False
-
-
-def _selection_set_uses_introspection(selection_set: Any) -> bool:
-    for selection in selection_set.selections:
-        if isinstance(selection, FieldNode):
-            field_name = selection.name.value
-            if field_name.startswith("__"):
-                return True
-            if selection.selection_set is not None:
-                if _selection_set_uses_introspection(selection.selection_set):
-                    return True
-    return False
-
-
 def _find_nested_alias(
     selections: dict[str, FieldSelection],
 ) -> tuple[str, str] | None:
@@ -764,10 +783,6 @@ def _error_response(
 # compose_introspect — GraphiQL-compatible introspection handler
 # ---------------------------------------------------------------------------
 
-import re  # noqa: E402 — local import keeps the top of the file clean
-
-_TYPE_NAME_RE = re.compile(r'__type\s*\(\s*name\s*:\s*["\']([^"\']+)["\']')
-
 
 def compose_introspect(
     schema: ComposeSchema,
@@ -781,8 +796,10 @@ def compose_introspect(
     host GraphiQL — GraphiQL opens by sending the canonical ``__schema``
     query, and needs the full introspection payload back.
 
-    Dispatch by keyword (substring match on the query string, matching
-    pydantic-resolve's behavior):
+    Dispatch reads the document's root fields from the AST (port of
+    pydantic-resolve #334; previously substring matching). Root-level
+    fragment spreads are expanded; root-field aliases are honored as
+    response keys:
 
     - ``__schema`` (or ``query is None``) → full introspection payload
     - ``__type(name: "X")`` → single-type lookup
@@ -790,37 +807,35 @@ def compose_introspect(
 
     Field-level selection inside ``__schema { ... }`` is **not** honored —
     GraphiQL only ever sends the canonical full introspection query, so the
-    entire schema is returned.
+    entire schema is returned. A document with no root introspection field
+    (including unparseable queries) yields ``data: {}``.
 
     Returns:
         Standard graphql response envelope ``{"data": {...}, "errors": None}``.
-
-    Raises:
-        ComposeSchemaError: If ``schema`` carries no registry.
     """
-    actual_query = query if query is not None else "__schema"
+    if query is None:
+        # GraphiQL sometimes opens with a bare GET (no query).
+        return {
+            "data": {"__schema": schema.render_introspection()},
+            "errors": None,
+        }
+
     data: dict[str, Any] = {}
-
-    if "__schema" in actual_query:
-        data["__schema"] = schema.render_introspection()
-
-    if "__type" in actual_query:
-        type_name = _extract_type_name_from_query(actual_query)
-        if type_name is None:
-            data["__type"] = None
-        else:
-            data["__type"] = _render_type_by_name(schema, type_name)
-
-    if "__typename" in actual_query:
-        data["__typename"] = "Query"
+    for root in parse_root_fields(query) or []:
+        if root.name == "__schema":
+            data[root.response_key] = schema.render_introspection()
+        elif root.name == "__type":
+            type_name = root.arguments.get("name")
+            if isinstance(type_name, str):
+                data[root.response_key] = _render_type_by_name(schema, type_name)
+            else:
+                # Malformed __type() call (missing/non-literal name) — null,
+                # not a crash. Mirrors graphql's null-on-missing semantics.
+                data[root.response_key] = None
+        elif root.name == "__typename":
+            data[root.response_key] = "Query"
 
     return {"data": data, "errors": None}
-
-
-def _extract_type_name_from_query(query: str) -> str | None:
-    """Extract the type name from a ``__type(name: "X")`` query."""
-    match = _TYPE_NAME_RE.search(query)
-    return match.group(1) if match else None
 
 
 def _render_type_by_name(schema: ComposeSchema, name: str) -> dict[str, Any] | None:

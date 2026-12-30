@@ -153,10 +153,12 @@ type Pagination {
 **原理**：`src/nexusx/loader/pagination.py:create_result_type` 不是固定生成完整的 `Pagination` 类型，而是根据 selection 动态收缩：
 
 ```python
-def create_result_type(item_type, pagination_selection=None):
+def create_result_type(item_type, pagination_selection=None, typename_keys=None,
+                       result_type_name=None, pagination_typename_keys=None):
     fields = {"items": (list[item_type], ...)}
-    if pagination_selection:
-        pag_model = _build_pagination_model(pagination_selection)
+    if pagination_selection is not None or pagination_typename_keys:
+        pag_model = _build_pagination_model(pagination_selection or set(),
+                                            pagination_typename_keys)
         fields["pagination"] = (pag_model, ...)
     return create_model(...)
 ```
@@ -164,6 +166,8 @@ def create_result_type(item_type, pagination_selection=None):
 `_build_pagination_model` 只把 selection 里实际出现的字段（`has_more` / `total_count`）编进动态生成的 Pydantic 模型。下游的 `create_page_one_to_many_loader` 在执行 SQL 时也读这个收缩后的 schema：如果 `total_count` 不在响应模型里，就根本不算 `COUNT(*)`，只算 `has_more`（用 `LIMIT + 1` 技巧判断）。
 
 **这一项的意义**：这是第 4 条「selection 全程收缩」在分页场景的特例，但单独拎出来是因为分页是 GraphQL 性能的高敏区域。一个标准的 GraphQL Relay 分页默认会算 cursor + total_count + has_previous_page + has_next_page 四个指标，每个都可能是独立 SQL；很多框架因为不区分「调用方问了什么」和「协议规定算什么」，导致分页响应的元数据开销超过实际数据。nexusx 让元数据的计算也跟着 selection 走——这是「字段选择作为一等公民」原则在工程上的彻底贯彻：任何不被请求的字段，从 Pydantic 模型到 SQL 都不应该出现。
+
+同一套机制还在每个对象层级解析 `__typename` 元字段——根 `Query`/`Mutation`、`{Entity}Query` 组类型、实体类型、嵌套关系、以及上面的分页 `{Target}Result` / `Pagination` 包装——通过合成响应模型字段实现（内部字段名 + `serialization_alias`，所以 `t: __typename` 这类别名也可用）。按 `__typename` 做规范化缓存的客户端（Apollo、urql）开箱即用。
 
 ---
 
@@ -435,7 +439,7 @@ _INTROSPECTION_REJECTION_HINT = (
 
 实现分两步：
 
-1. **AST 级别检测**：`_document_uses_introspection` 在执行前 walk GraphQL AST，发现任何 `__schema` / `__type` / `__typename` 字段就拒绝，**不进入方法调度**。这避免了「先 dispatch 再失败」的副作用。
+1. **根级 AST 检测**：内省路由从 AST 读取 operation 的根级选择集（根级 fragment 展开后再判断）——只有根级 `__schema` / `__type` 才会在**进入方法调度前**拒绝；`__typename` 是任何选择集都合法的元字段，单独用自己的提示拒绝。这避免了「先 dispatch 再失败」的副作用，携带深层 `__typename` 的数据查询也不会被误判为内省查询。
 2. **专门的 discovery 工具**：`describe_compose_schema(app_name)` 返回紧凑的 service/method 列表（每个方法一行 description + 参数 schema + 返回类型），`describe_compose_method(...)` 返回单个方法的详细 schema。LLM 可以分阶段发现：先 `describe_compose_schema` 看全貌，再 `describe_compose_method` 看感兴趣的方法细节。
 
 `describe_compose_schema` 的输出比 GraphQL introspection 紧凑 5-10 倍——去掉类型系统元信息（kind、of_type 嵌套等），只保留「这个方法叫什么、要什么参数、返回什么」对 LLM 实际有用的部分。

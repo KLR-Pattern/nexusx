@@ -99,7 +99,7 @@ When only one app is configured, `app_name` is optional on all three tools and d
 
 The response is GraphQL-standard `{data, errors}`. Field projection means only requested fields come back — agents can shave response size by selecting fewer fields.
 
-**Introspection queries (`__schema` / `__type` / `__typename`) are rejected in `compose_query`** to keep MCP responses compact — agents use `describe_compose_schema` and `describe_compose_method` for schema discovery instead. For a GraphQL HTTP endpoint that services introspection (GraphiQL), use `compose_introspect` directly; see the `demo/use_case/graphql_server.py` example.
+**Introspection queries (root-level `__schema` / `__type`) are rejected in `compose_query`, and the `__typename` meta-field is rejected with its own hint** — to keep MCP responses compact, agents use `describe_compose_schema` and `describe_compose_method` for schema discovery instead. (Introspection routing looks only at the operation root, so a data query carrying `__typename` deeper in the tree is not mistaken for an introspection query.) For a GraphQL HTTP endpoint that services introspection (GraphiQL), use `compose_introspect` directly — it parses the document's root fields from the AST, honoring root-field aliases; see the `demo/use_case/graphql_server.py` example.
 
 ### Migration from 2.x
 

@@ -27,7 +27,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, create_model
 
-from nexusx.loader.pagination import create_result_type
+from nexusx.loader.pagination import create_result_type, typename_field_definitions
 from nexusx.query_parser import FieldSelection
 
 
@@ -117,6 +117,7 @@ def build_model(
     model_name: str = "Response",
     strict: bool = False,
     allow_paginated: bool = True,
+    allow_typename: bool = False,
     path: str = "",
 ) -> type[BaseModel]:
     """Recursively build a dynamic pydantic model from a gql selection tree.
@@ -143,12 +144,25 @@ def build_model(
     (entity-first) ignores them. ``path`` carries the dotted field path for
     error messages; it is '' at the root.
 
+    ``allow_typename`` (entity-first): ``__typename`` selections resolve to
+    the owning type's GraphQL name via synthetic fields (internal name +
+    ``serialization_alias`` = response key, so aliases on ``__typename`` are
+    allowed while other nested aliases still raise). UseCase compose keeps
+    it False — its surface is DTO fields only.
+
     Config: ``from_attributes=True`` — enables pydantic validate from object
     attributes, not just dict; safe for both paths since pydantic falls back
     to the dict path for dict input.
     """
     fields: dict[str, tuple[Any, Any]] = {}
+    typename_keys: list[str] = []
     for field_name, child_sel in (selection.sub_fields or {}).items():
+        # The __typename meta-field is valid on any object type; it is
+        # handled synthetically (not via the resolver) and its alias is
+        # allowed (port of pydantic-resolve #334).
+        if allow_typename and child_sel.name == "__typename":
+            typename_keys.append(field_name)
+            continue
         # specs/023 FR-009: nested-field aliases (DTO/entity field renames)
         # are out of scope — reject loudly instead of mis-projecting.
         if getattr(child_sel, "alias", None) is not None:
@@ -197,15 +211,40 @@ def build_model(
                 model_name=f"{field_name.capitalize()}Item{model_name}",
                 strict=strict,
                 allow_paginated=allow_paginated,
+                allow_typename=allow_typename,
                 path=field_path,
             )
+            # __typename selections on the {Target}Result wrapper and on its
+            # nested Pagination object (port of pydantic-resolve #334).
+            result_typename_keys = [
+                key
+                for key, sel in (child_sel.sub_fields or {}).items()
+                if sel.name == "__typename"
+            ]
+            pagination_typename_keys: list[str] = []
+            if pagination_sel and pagination_sel.sub_fields:
+                pagination_typename_keys = [
+                    key
+                    for key, sel in pagination_sel.sub_fields.items()
+                    if sel.name == "__typename"
+                ]
             pag_selection = (
-                set(pagination_sel.sub_fields.keys())
+                {
+                    key
+                    for key, sel in pagination_sel.sub_fields.items()
+                    if sel.name != "__typename"
+                }
                 if pagination_sel and pagination_sel.sub_fields
                 else None
             )
             result_type = create_result_type(
-                item_type=items_model, pagination_selection=pag_selection,
+                item_type=items_model,
+                pagination_selection=pag_selection,
+                typename_keys=result_typename_keys,
+                result_type_name=(
+                    f"{resolution.nested_type.__name__}Result"
+                ),
+                pagination_typename_keys=pagination_typename_keys,
             )
             fields[field_name] = (result_type, resolution.default)
         else:
@@ -217,6 +256,7 @@ def build_model(
                 model_name=f"{field_name.capitalize()}{model_name}",
                 strict=strict,
                 allow_paginated=allow_paginated,
+                allow_typename=allow_typename,
                 path=field_path,
             )
             if resolution.nested_shape is not None:
@@ -227,6 +267,10 @@ def build_model(
             else:
                 # Lenient default (entity-first semantics): nullable single.
                 fields[field_name] = (nested_model | None, resolution.default)
+
+    # Synthetic __typename fields resolve to this object type's GraphQL
+    # name (entity-first; port of pydantic-resolve #334).
+    fields.update(typename_field_definitions(typename_keys, owner_type.__name__))
 
     return create_model(
         f"{owner_type.__name__}{model_name}",

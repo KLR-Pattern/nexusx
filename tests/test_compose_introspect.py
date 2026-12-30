@@ -98,6 +98,83 @@ class TestComposeIntrospectTypename:
         result = compose_introspect(schema, "{ __typename }")
         assert result["data"]["__typename"] == "Query"
 
+    def test_typename_only_query_does_not_leak_type_key(self, schema) -> None:
+        """Substring dispatch bug: "__type" is a prefix of "__typename".
+
+        The old `"__type" in query` check also fired for ``{ __typename }``
+        and emitted a spurious ``"__type": None`` alongside the answer.
+        """
+        result = compose_introspect(schema, "{ __typename }")
+        assert set(result["data"].keys()) == {"__typename"}
+
+
+class TestComposeIntrospectAstDispatch:
+    """Root fields are parsed from the AST (port of pydantic-resolve #334).
+
+    Substring matching mis-dispatched in four ways, all asserted here:
+    ``__type(name: "__schema")`` also emitted a full ``__schema`` payload,
+    aliases were ignored as response keys, ``__typename`` matched the
+    ``__type`` substring, and comments/strings containing the keywords
+    triggered dispatch.
+    """
+
+    def test_type_named_schema_does_not_emit_schema_payload(self, schema) -> None:
+        result = compose_introspect(
+            schema, '{ __type(name: "__schema") { name } }'
+        )
+        assert set(result["data"].keys()) == {"__type"}
+        assert result["data"]["__type"] is None
+
+    def test_root_alias_is_response_key(self, schema) -> None:
+        result = compose_introspect(schema, "{ s: __schema { queryType { name } } }")
+        assert set(result["data"].keys()) == {"s"}
+        assert result["data"]["s"]["queryType"] == {"name": "Query"}
+
+    def test_type_alias_is_response_key(self, schema) -> None:
+        result = compose_introspect(
+            schema, '{ t: __type(name: "UserSummary") { name } }'
+        )
+        assert set(result["data"].keys()) == {"t"}
+        assert result["data"]["t"]["name"] == "UserSummary"
+
+    def test_typename_alias_is_response_key(self, schema) -> None:
+        result = compose_introspect(schema, "{ n: __typename }")
+        assert set(result["data"].keys()) == {"n"}
+        assert result["data"]["n"] == "Query"
+
+    def test_schema_in_comment_does_not_dispatch(self, schema) -> None:
+        result = compose_introspect(schema, "# __schema here\n{ __typename }")
+        assert set(result["data"].keys()) == {"__typename"}
+
+    def test_schema_in_string_literal_does_not_dispatch(self, schema) -> None:
+        result = compose_introspect(schema, '{ __type(name: "__schema") { name } }')
+        assert "__schema" not in result["data"]
+
+    def test_root_fragment_spread_is_expanded(self, schema) -> None:
+        result = compose_introspect(
+            schema,
+            "{ ...F } fragment F on Query { __typename }",
+        )
+        assert set(result["data"].keys()) == {"__typename"}
+        assert result["data"]["__typename"] == "Query"
+
+    def test_unparseable_query_returns_empty_data(self, schema) -> None:
+        # Substring matching used to answer "__schema" for text like this.
+        result = compose_introspect(schema, "garbage with __schema inside")
+        assert result == {"data": {}, "errors": None}
+
+    def test_non_introspection_query_returns_empty_data(self, schema) -> None:
+        result = compose_introspect(schema, "{ UserService { list_users } }")
+        assert result == {"data": {}, "errors": None}
+
+    def test_variable_type_name_argument_returns_null(self, schema) -> None:
+        # ``__type(name: $x)`` has no variables channel here — the argument
+        # resolves to None, so the payload is null (not a crash).
+        result = compose_introspect(
+            schema, "query($x: String!) { __type(name: $x) { name } }"
+        )
+        assert result["data"]["__type"] is None
+
 
 class TestComposeIntrospectEnvelope:
     def test_returns_graphql_standard_envelope(self, schema) -> None:

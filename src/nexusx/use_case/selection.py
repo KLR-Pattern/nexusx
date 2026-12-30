@@ -19,6 +19,11 @@ from nexusx import annotation_utils as au
 from nexusx.annotation_utils import map_annotation
 from nexusx.core_builder import FieldResolution, SelectionError, build_model
 from nexusx.query_parser import FieldSelection, QueryParser, find_nested_alias
+from nexusx.use_case.dto_fields import (
+    computed_field_type,
+    dto_computed_fields,
+    output_field_excluded,
+)
 
 _RESULT_FIELD = "__result"
 
@@ -104,9 +109,30 @@ class DTOFieldResolver:
     """
 
     def resolve_field(self, dto_type: type, field_name: str) -> FieldResolution | None:
-        if field_name not in dto_type.model_fields:
-            return None
-        field_info = dto_type.model_fields[field_name]
+        field_info = dto_type.model_fields.get(field_name)
+        # Output projection mirrors model_dump()/response_model: an excluded
+        # field is not part of the serialized DTO surface — selecting it fails
+        # as an unknown field (pydantic-resolve #333 port).
+        if field_info is not None and output_field_excluded(field_info):
+            field_info = None
+        if field_info is None:
+            # ``@computed_field`` properties are part of the serialized output
+            # but absent from model_fields; input types never expose them.
+            computed = dto_computed_fields(dto_type).get(field_name)
+            if computed is None:
+                return None
+            field_type = computed_field_type(computed)
+            nested_type = _get_pydantic_core_type(field_type)
+            return FieldResolution(
+                annotation=field_type,
+                nested_type=nested_type,
+                default=...,
+                nested_shape=(
+                    partial(_replace_model_type, field_type)
+                    if nested_type is not None
+                    else None
+                ),
+            )
         field_type = field_info.annotation
         nested_type = _get_pydantic_core_type(field_type)
         return FieldResolution(
