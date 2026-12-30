@@ -1,5 +1,5 @@
 ---
-description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.1.1."
+description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.3.0."
 ---
 
 # Changelog
@@ -12,9 +12,9 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 ## 7.3
 
-### 7.3.0 (unreleased) — pydantic-resolve 6.5 借鉴批次：__typename / DTO 面 / 嵌套 list / 内省 AST
+### 7.3.0 (2026-12-30) — pydantic-resolve 6.5 借鉴批次：__typename / DTO 面 / 嵌套 list / 内省 AST
 
-> Semver 建议：**minor** —— `__typename` 与 compose DTO 面改动是 SDL/返回面可见变化（仓库惯例升 minor）；内省与嵌套 list 两项单独看是 patch。
+> **minor** —— `__typename` 与 compose DTO 面改动是 SDL/返回面可见变化（仓库惯例升 minor）；内省与嵌套 list 两项单独看是 patch。
 
 - feat（pydantic-resolve #334 移植）:
   - **`__typename` 在 entity-first GraphQL 路径端到端解析**：在根 `Query`/`Mutation`、`{Entity}Query`/`{Entity}Mutation` 组类型、实体 DTO、嵌套关系、分页 `{Target}Result` 包装（及其内层 `Pagination` 对象）、根 `page_by_<key>_in` 包上选中 `__typename` 都返回对应选择集对象类型的 GraphQL 类型名。原先验证跳过该字段但序列化静默丢弃——验证通过、输出缺键。`__typename` 上的别名（`t: __typename`）生效（合成响应模型字段 + `serialization_alias`；其余嵌套别名仍按 FR-009 拒绝），`response_builder` 最终 dump 改为 `by_alias=True`（对不带别名的常规 subset 字段是 no-op）。Apollo/urql 缓存规范化依赖 `__typename`。

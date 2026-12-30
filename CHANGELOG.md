@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] — pydantic-resolve 6.5 borrow batch: `__typename`, DTO surface, nested lists, introspection AST (suggested minor)
+## 7.3.0
 
 ### Added
 
@@ -15,7 +15,7 @@
 
 ### Notes
 
-- Suggested **minor** (7.3.0): `__typename` additions and the compose DTO-surface changes are SDL/response-surface visible — the repo convention bumps minor for those; the introspection and nested-list fixes alone would be patches.
+- **minor**: `__typename` additions and the compose DTO-surface changes are SDL/response-surface visible — the repo convention bumps minor for those; the introspection and nested-list fixes alone would be patches.
 - `is_introspection_query` keeps its signature and export; its semantics narrowed from "references any `__`-prefixed field anywhere" to "operation root selects `__schema` / `__type`". The entity-first `GraphQLHandler` path already dispatched root-level introspection from the AST and is unchanged.
 - Compose (`compose_query` / `apply_selection`) still does not resolve `__typename` — it is not a compose field surface; the entity-first path owns the feature.
 
