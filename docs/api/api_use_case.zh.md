@@ -120,6 +120,7 @@ type Mutation {  # 仅当存在 @mutation 方法时
 
 - 接收标准 GraphQL 查询字符串（如 `{ SprintService { list_sprints { id title owner { name } } } }`）
 - 字段投影：只返回请求的字段（基于 `subset.build_subset_model`）
+- **输出 DTO 面镜像序列化面**：`Field(exclude=True)` 字段不入 schema、选中报 unknown field；`@computed_field` 属性可选中（含返回嵌套 DTO 的）。输入对象保持 `model_fields` 面。
 - **拒绝内省**（根级 `__schema` / `__type`）与 `__typename` 元字段 —— 用 `describe_compose_schema` / `describe_compose_method` 发现 schema。保持 MCP 响应紧凑。
 - **不在外层套 `Resolver()`** —— service 方法自己负责 Resolver 调用（需要时在方法体内 `Resolver().resolve(dtos)`）
 - `@query` 方法并发（`asyncio.gather`）；`@mutation` 方法按查询顺序串行

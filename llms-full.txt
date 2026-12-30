@@ -296,6 +296,8 @@ type Pagination { has_more: Boolean!, total_count: Int }
 }
 ```
 
+**`__typename` 元字段**：entity-first GraphQL 路径任意对象层级可选中 `__typename`（含别名 `t: __typename`），返回该层 GraphQL 类型名——根 `Query`/`Mutation`、`{Entity}Query` 组类型、实体类型、分页 `{Target}Result` 与 `Pagination`。Apollo/urql 缓存规范化依赖它。
+
 **约束**：分页要求列表 Relationship 配置 `sa_relationship_kwargs={"order_by": "Entity.column"}`，否则 `GraphQLHandler` 构造期抛错。底层用 `ROW_NUMBER()` 窗口函数，一条 SQL 为所有父实体取各自的分页数据。
 
 ### 4.7 完整可运行例子：GraphQL 模式
@@ -460,6 +462,8 @@ class PostSummary(DefineSubset):
     def resolve_author(self, loader=Loader("author")):
         return loader.load(self.author_id)
 ```
+
+**返回值容器**：`resolve_*` 返回单模型 / `list[Model]` / 嵌套 `list[list[Model]]` 均可——嵌套 list 是透明容器，叶子模型深度优先、从左到右进入同一 BFS 层，钩子照常执行；仅 `list` 递归，顶层 tuple 保持单层，自引用 list 会终止。
 
 **`Loader` 三种依赖类型：**
 
@@ -1149,6 +1153,7 @@ type Pagination { has_more: Boolean!, total_count: Int }
 | service 方法必须是 async classmethod | `@query`/`@mutation` 装饰；元类自动发现 |
 | 方法必须有返回类型注解 | 否则 `MissingReturnAnnotationError` |
 | DTO 字段不能引用 SQLModel 实体 | 否则 `SQLModelInDtoFieldError`；必须用 DTO |
+| 输出 DTO 面镜像序列化面 | `Field(exclude=True)` 从 SDL/内省略去且选中报 unknown field；`@computed_field` 纳入输出面（含返回嵌套 DTO 的）｜输入面不变 |
 | Layer 3 拒绝内省 | 根级 `__schema`/`__type` 返回 errors；任意位置 `__typename` 专用提示拒绝，引导用 Layer 1/2 |
 | service 名 / 方法名唯一 | 否则 `DuplicateServiceError` / `DuplicateMethodError` |
 

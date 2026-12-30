@@ -153,10 +153,12 @@ type Pagination {
 **原理**：`src/nexusx/loader/pagination.py:create_result_type` 不是固定生成完整的 `Pagination` 类型，而是根据 selection 动态收缩：
 
 ```python
-def create_result_type(item_type, pagination_selection=None):
+def create_result_type(item_type, pagination_selection=None, typename_keys=None,
+                       result_type_name=None, pagination_typename_keys=None):
     fields = {"items": (list[item_type], ...)}
-    if pagination_selection:
-        pag_model = _build_pagination_model(pagination_selection)
+    if pagination_selection is not None or pagination_typename_keys:
+        pag_model = _build_pagination_model(pagination_selection or set(),
+                                            pagination_typename_keys)
         fields["pagination"] = (pag_model, ...)
     return create_model(...)
 ```
@@ -164,6 +166,8 @@ def create_result_type(item_type, pagination_selection=None):
 `_build_pagination_model` 只把 selection 里实际出现的字段（`has_more` / `total_count`）编进动态生成的 Pydantic 模型。下游的 `create_page_one_to_many_loader` 在执行 SQL 时也读这个收缩后的 schema：如果 `total_count` 不在响应模型里，就根本不算 `COUNT(*)`，只算 `has_more`（用 `LIMIT + 1` 技巧判断）。
 
 **这一项的意义**：这是第 4 条「selection 全程收缩」在分页场景的特例，但单独拎出来是因为分页是 GraphQL 性能的高敏区域。一个标准的 GraphQL Relay 分页默认会算 cursor + total_count + has_previous_page + has_next_page 四个指标，每个都可能是独立 SQL；很多框架因为不区分「调用方问了什么」和「协议规定算什么」，导致分页响应的元数据开销超过实际数据。nexusx 让元数据的计算也跟着 selection 走——这是「字段选择作为一等公民」原则在工程上的彻底贯彻：任何不被请求的字段，从 Pydantic 模型到 SQL 都不应该出现。
+
+同一套机制还在每个对象层级解析 `__typename` 元字段——根 `Query`/`Mutation`、`{Entity}Query` 组类型、实体类型、嵌套关系、以及上面的分页 `{Target}Result` / `Pagination` 包装——通过合成响应模型字段实现（内部字段名 + `serialization_alias`，所以 `t: __typename` 这类别名也可用）。按 `__typename` 做规范化缓存的客户端（Apollo、urql）开箱即用。
 
 ---
 
