@@ -10,6 +10,27 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 > Pre-3.0 history is not included here. See `git log` and the historical tags for changes before 3.0.0.
 
+## 7.2
+
+### 7.2.0 (2026-12-28)
+
+> **minor** —— UseCase compose MCP 的应用目录从 `list_apps` 工具移入 initialization `instructions`（#174）。
+
+- feat（#174）:
+  - **MCP initialization `instructions` 携带应用目录**：`create_use_case_graphql_mcp_server` 把每个 app 的 `name` / `description` / service 数追加到 initialize `instructions`（调用方传入的 `instructions` 在前），工具面收敛为三个：`describe_compose_schema` / `describe_compose_method` / `compose_query`，`list_apps` 工具移除。
+  - **单 app 服务器 `app_name` 可选**：在 `describe_compose_schema` / `describe_compose_method` / `compose_query` 上省略时默认指向该 app；多 app 仍必填，省略时返回 `app_name_required`；显式未知名仍返回 `app_not_found`（大小写不敏感查找保留）。
+
+### 7.2.1 (unreleased) — compose 内省 AST 化
+
+> Semver 建议：**patch** —— 行为修复，无公共 API 变化（`is_introspection_query` 语义收窄为「根级 `__schema` / `__type`」，与其文档化用途一致）。
+
+- fix（pydantic-resolve #334 移植）:
+  - **内省路由只看根级**：`is_introspection_query` / `execute_compose_query` 原先把任意深度的任何 `__` 前缀字段都当内省查询，携带深层 `__typename` 的数据查询被整单劫持（经 demo HTTP server 的 `is_introspection_query` → `compose_introspect` 分发时根本到不了执行器）。现在路由从 AST 读取 operation 根级选择集（`nexusx/utils/root_fields.py`，根级 fragment 展开后再判断，别名/注释/字符串字面量均不误判），只有根级 `__schema` / `__type` 算内省。
+  - **`__typename` 用自己的提示拒绝**：它是任何选择集都合法的元字段而非内省查询；文档中任意位置（根级/DTO 深度/经 fragment 展开）选中 `__typename` 都在执行前得到一条指向 `describe_compose_schema` / `describe_compose_method` 的明确报错，不再是误导性的 "introspection is not available" 或各层级不一致的 unknown-field 错误。
+  - **`compose_introspect` 从 AST 根级字段分发而非子串匹配**：`{ __type(name: "__schema") { name } }` 不再多吐整个 `__schema` payload；根级别名作为响应键生效（`{ s: __schema { ... } }` 答在 `s` 下，三个字段都支持）；`{ __typename }` 不再泄漏多余的 `"__type": null`（`"__type" in "__typename"` 子串 bug）；注释里或不可解析查询里的 `__schema` 不再触发分发。`query=None` 仍返回完整 schema（GraphiQL 裸 GET）。
+- notes:
+  - entity-first `GraphQLHandler` 路径本就从 AST 根级分发内省，不受影响。
+
 ## 7.1
 
 ### 7.1.1 (2026-12-14)

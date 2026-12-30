@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased] — compose introspection AST dispatch (suggested patch)
+
+### Fixed
+
+- **Introspection routing on the UseCase compose surface is root-level only** (port of pydantic-resolve #334): `is_introspection_query` and `execute_compose_query` treated *any* `__`-prefixed field at *any* depth as an introspection query, so a data query carrying `__typename` deeper in the tree was hijacked — via the demo HTTP server's `is_introspection_query` → `compose_introspect` dispatch it never even reached the executor. Routing now reads the operation's root fields from the AST (`nexusx/utils/root_fields.py`, root-level fragment spreads expanded, aliases and comments immune) and only root-level `__schema` / `__type` count.
+- **`__typename` is rejected with its own actionable hint**: it is a meta-field valid on any selection set, not an introspection query. A document selecting `__typename` anywhere (root, DTO depth, fragment — including through fragment spreads) now gets one upfront message pointing to `describe_compose_schema` / `describe_compose_method`, instead of the misleading "introspection is not available" or a per-level unknown-field error.
+- **`compose_introspect` dispatches from the AST root fields instead of substring matching**: `{ __type(name: "__schema") { name } }` no longer also emits a full `__schema` payload; root-field aliases are honored as response keys (`{ s: __schema { ... } }` answers under `s`, for all three fields); `{ __typename }` no longer leaks a spurious `"__type": null` (the `"__type" in "__typename"` substring bug); `__schema` in a comment or an unparseable query no longer dispatches. `query=None` still returns the full schema for GraphiQL's bare GET.
+
+### Notes
+
+- `is_introspection_query` keeps its signature and export; its semantics narrowed from "references any `__`-prefixed field anywhere" to "operation root selects `__schema` / `__type`". The entity-first `GraphQLHandler` path already dispatched root-level introspection from the AST and is unchanged.
+
 ## 7.2.0
 
 ### Changed

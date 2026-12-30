@@ -866,7 +866,7 @@ type SprintServiceQuery {
 | `SQLModelInDtoFieldError` | DTO 字段引用了 SQLModel 实体（必须用 DTO） |
 | `MissingReturnAnnotationError` | 方法缺返回类型注解 |
 
-**`compose_introspect(schema, query)`：** 处理 GraphiQL 风格的内省查询（`__schema` / `__type` / `__typename`），返回 `{"data": ..., "errors": None}` 信封。与 MCP Layer 3（拒绝内省）成对：MCP 走渐进披露，HTTP GraphiQL 走完整内省。
+**`compose_introspect(schema, query)`：** 处理 GraphiQL 风格的内省查询（根级 `__schema` / `__type` / `__typename`），返回 `{"data": ..., "errors": None}` 信封。分发从 AST 根级字段读取（根级别名作为响应键生效）；与 MCP Layer 3（拒绝内省）成对：MCP 走渐进披露，HTTP GraphiQL 走完整内省。
 
 **`SelectionError`：** UseCase MCP 调用时 `selection=` 参数（GraphQL 风格字段投影字符串）无效时抛出，是 `ValueError` 的子类。
 
@@ -892,7 +892,7 @@ mcp.run()                              # stdio
 | 2 | `describe_compose_method(app_name, service, method)` | `{success, data}` | 单方法签名 + 参数 schema |
 | 3 | `compose_query(app_name, query)` | `{data, errors}` | 执行 GraphQL 字符串（**拒绝内省**） |
 
-Layer 3 收标准 GraphQL 字符串；遇到 `__schema`/`__type`/`__typename` 返回 `{data: null, errors: [...]}`，引导 AI 用 Layer 1/2 探索。
+Layer 3 收标准 GraphQL 字符串；根级选中 `__schema`/`__type` 返回 `{data: null, errors: [...]}`，任意位置选中 `__typename` 也返回 errors（专用提示），引导 AI 用 Layer 1/2 探索。
 
 **HTTP 部署（带 CORS）：**
 
@@ -1149,7 +1149,7 @@ type Pagination { has_more: Boolean!, total_count: Int }
 | service 方法必须是 async classmethod | `@query`/`@mutation` 装饰；元类自动发现 |
 | 方法必须有返回类型注解 | 否则 `MissingReturnAnnotationError` |
 | DTO 字段不能引用 SQLModel 实体 | 否则 `SQLModelInDtoFieldError`；必须用 DTO |
-| Layer 3 拒绝内省 | `__schema`/`__type`/`__typename` 返回 errors，引导用 Layer 1/2 |
+| Layer 3 拒绝内省 | 根级 `__schema`/`__type` 返回 errors；任意位置 `__typename` 专用提示拒绝，引导用 Layer 1/2 |
 | service 名 / 方法名唯一 | 否则 `DuplicateServiceError` / `DuplicateMethodError` |
 
 ### 10.4 版本特性（按版本新增）
@@ -1217,7 +1217,8 @@ resolver.resolve(dtos)
 ```
 compose_query(app_name, query)
    │
-   ├─ 内省（__schema/__type/__typename）→ 拒绝，返回 {data:null, errors:[...]}
+   ├─ 根级内省（__schema/__type）→ 拒绝，返回 {data:null, errors:[...]}
+   ├─ 任意位置 __typename → 专用提示拒绝（非 compose 字段面）
    └─ 普通查询
        ├─ 1. 在 ComposeSchema 上解析 query
        ├─ 2. 路由到对应 service 方法

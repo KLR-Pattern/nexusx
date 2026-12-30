@@ -435,7 +435,7 @@ _INTROSPECTION_REJECTION_HINT = (
 
 Implementation in two steps:
 
-1. **AST-level detection**: `_document_uses_introspection` walks the GraphQL AST before execution; any `__schema` / `__type` / `__typename` field triggers rejection **before method dispatch**. This avoids "dispatch first, fail later" side effects.
+1. **Root-level AST detection**: introspection routing reads the operation's root fields from the AST (root-level fragment spreads expanded) — only a root-level `__schema` / `__type` triggers rejection **before method dispatch**; `__typename` is a meta-field valid on any selection set and is rejected separately with its own hint. This avoids "dispatch first, fail later" side effects, and a data query carrying `__typename` deeper in the tree is never mistaken for an introspection query.
 2. **Dedicated discovery tools**: `describe_compose_schema(app_name)` returns a compact service/method list (one line per method: description + parameter schema + return type); `describe_compose_method(...)` returns detailed schema for a single method. LLMs can discover in stages: `describe_compose_schema` for the overview, then `describe_compose_method` for methods of interest.
 
 `describe_compose_schema`'s output is 5-10x more compact than GraphQL introspection — stripping type-system meta-info (kind, of_type nesting, etc.) and keeping only what's actually useful to the LLM: "what's this method called, what parameters, what return."
