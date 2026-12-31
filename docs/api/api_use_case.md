@@ -67,7 +67,11 @@ config = UseCaseAppConfig(
 | `name` | `str` | Yes | Application name |
 | `services` | `list[type[UseCaseService]]` | Yes | List of UseCaseService subclasses |
 | `description` | `str \| None` | No | Application description |
+| `enable_mutation` | `bool` | No | Expose `@mutation` methods (default `True`) |
+| `exclude_methods` | `list[str]` | No | Hide methods from every surface built with this config: `"ServiceName"` (whole service) or `"ServiceName.method_name"` (single method). Validated against `services`; unknown entries raise `ValidationError` |
 | `context_extractor` | `Callable \| None` | No | MCP context extraction function |
+
+Because each surface factory (`create_use_case_router`, `create_use_case_graphql_mcp_server`, `create_use_case_jsonrpc_router`, `create_use_case_cli`) takes its own config, pass different `exclude_methods` to keep a method on REST while hiding it from MCP.
 
 ## create_use_case_graphql_mcp_server
 

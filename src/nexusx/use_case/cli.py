@@ -30,8 +30,8 @@ if TYPE_CHECKING:
 
 from nexusx.annotation_utils import unwrap_func
 from nexusx.core_builder import SelectionError
-from nexusx.use_case.business import USE_CASE_METHODS_ATTR
 from nexusx.use_case.context import unwrap_from_context
+from nexusx.use_case.exposure import ExposurePolicy
 from nexusx.use_case.selection import apply_selection
 from nexusx.use_case.serialization import serialize_result as _serialize_result
 from nexusx.utils.naming import snake_case
@@ -180,6 +180,7 @@ def create_use_case_cli(
 
     name = app_name or config.name
     app = typer.Typer(name=name, help=f"{name} CLI", no_args_is_help=True)
+    policy = ExposurePolicy.from_config(config)
 
     for service_cls in config.services:
         service_name = snake_case(service_cls.__name__).replace("_", "-")
@@ -188,13 +189,8 @@ def create_use_case_cli(
             help=service_cls.__doc__ or f"{service_cls.__name__} commands",
         )
 
-        methods = getattr(service_cls, USE_CASE_METHODS_ATTR, {})
-        for method_name, meta in methods.items():
-            kind = meta.get("kind", "query") if isinstance(meta, dict) else "query"
+        for method_name, meta in policy.visible_methods(service_cls).items():
             description = meta.get("description", "") if isinstance(meta, dict) else ""
-
-            if not config.enable_mutation and kind == "mutation":
-                continue
 
             method = getattr(service_cls, method_name)
             cmd = _build_command(service_cls, method_name, method, description)

@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse
 
 from nexusx.annotation_utils import unwrap_func
 from nexusx.use_case.business import USE_CASE_METHODS_ATTR, get_return_type
+from nexusx.use_case.exposure import ExposurePolicy
 from nexusx.use_case.introspector import ServiceIntrospector
 from nexusx.use_case.manager import UseCaseManager
 from nexusx.use_case.router import _get_from_context_params
@@ -84,6 +85,12 @@ async def _execute_method(
         available = list(methods.keys())
         raise ValueError(f"Method '{method_name}' not found. Available: {available}")
 
+    exposure = getattr(app, "exposure", None) or ExposurePolicy(
+        enable_mutation=app.enable_mutation
+    )
+    if exposure.is_excluded(service_cls, method_name):
+        raise ValueError(f"Method '{service_name}.{method_name}' is excluded")
+
     method_meta = methods.get(method_name, {})
     method_kind = method_meta.get("kind", "query") if isinstance(method_meta, dict) else "query"
     if not app.enable_mutation and method_kind == "mutation":
@@ -129,13 +136,11 @@ def _build_full_schema(config: UseCaseAppConfig) -> dict[str, Any]:
     """
     methods: dict[str, Any] = {}
     defs: dict[str, Any] = {}
+    policy = ExposurePolicy.from_config(config)
 
     for service_cls in config.services:
-        service_methods = getattr(service_cls, USE_CASE_METHODS_ATTR, {})
-        for method_name, meta in service_methods.items():
+        for method_name, meta in policy.visible_methods(service_cls).items():
             kind = meta.get("kind", "query") if isinstance(meta, dict) else "query"
-            if not config.enable_mutation and kind == "mutation":
-                continue
 
             description = meta.get("description", "") if isinstance(meta, dict) else ""
             method = getattr(service_cls, method_name)
@@ -281,7 +286,11 @@ async def _handle_single_request(
         serialized = _serialize_result(result)
         return _make_result(serialized, req_id)
     except ValueError as e:
-        if "not found" in str(e) or "mutations are disabled" in str(e):
+        if (
+        "not found" in str(e)
+        or "mutations are disabled" in str(e)
+        or "is excluded" in str(e)
+    ):
             return _make_error(METHOD_NOT_FOUND, str(e), req_id)
         return _make_error(INVALID_PARAMS, str(e), req_id)
     except TypeError as e:
@@ -329,7 +338,7 @@ def create_use_case_jsonrpc_router(
     manager = UseCaseManager([config])
     app = manager.get_app(config.name)
     ctx_extractor = context_extractor or config.context_extractor
-    introspector = ServiceIntrospector(config.services)
+    introspector = ServiceIntrospector(config.services, ExposurePolicy.from_config(config))
     full_schema = _build_full_schema(config)
 
     @router.post(path)

@@ -60,7 +60,11 @@ config = UseCaseAppConfig(
 | `name` | `str` | 是 | 应用名称 |
 | `services` | `list[type[UseCaseService]]` | 是 | UseCaseService 子类列表 |
 | `description` | `str \| None` | 否 | 应用描述 |
+| `enable_mutation` | `bool` | 否 | 是否暴露 `@mutation` 方法（默认 `True`） |
+| `exclude_methods` | `list[str]` | 否 | 从使用该 config 的所有入口隐藏方法：`"ServiceName"`（整个 service）或 `"ServiceName.method_name"`（单个方法）。会对照 `services` 校验，未知条目抛 `ValidationError` |
 | `context_extractor` | `Callable \| None` | 否 | MCP 上下文提取函数 |
+
+每个入口工厂（`create_use_case_router`、`create_use_case_graphql_mcp_server`、`create_use_case_jsonrpc_router`、`create_use_case_cli`）各自接收 config，所以可以给 REST 和 MCP 传不同的 `exclude_methods`，让某方法留在 REST 而只从 MCP 隐藏。
 
 ## create_use_case_graphql_mcp_server
 

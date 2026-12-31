@@ -826,9 +826,12 @@ config = UseCaseAppConfig(
     services=[UserService, TaskService],              # 必填：UseCaseService 子类列表
     description="Project management API",             # 可选
     enable_mutation=True,                             # 默认 True；False 时 mutation 不暴露
+    exclude_methods=["TaskService.internal_audit"],   # 可选：按入口隐藏方法（Service 或 Service.method，未知条目构造期报错）
     context_extractor=extract_user_from_request,      # 可选：从请求抽上下文给 FromContext
 )
 ```
+
+**`exclude_methods`：** 从使用该 config 的所有入口统一隐藏方法——FastAPI 路由、JSON-RPC（发现/schema/调用）、CLI、旧版 `ServiceIntrospector`、compose GraphQL MCP schema（被隐藏方法独占的 DTO 类型一并消失），`compose_query` 直接点名也会返回 `METHOD_EXCLUDED`。各入口工厂各自接收 config，因此可给 REST 和 MCP 传不同 config，让同一方法留在 REST 而只从 MCP 隐藏。
 
 ### 6.5 ComposeSchema：UseCase 自动生成 GraphQL schema
 

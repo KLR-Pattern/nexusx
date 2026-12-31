@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, get_type_hints
 
 from nexusx.annotation_utils import unwrap_func
+from nexusx.use_case.exposure import ExposurePolicy
 
 __all__ = [
     "TypeRef",
@@ -282,6 +283,7 @@ def build_compose_schema(app: Any) -> ComposeSchema:
     from nexusx.use_case.compose_type_mapper import ComposeTypeMapper, is_from_context_annotation
 
     mapper = ComposeTypeMapper()
+    policy = ExposurePolicy.from_config(app)
 
     seen_service_names: set[str] = set()
     seen_method_signatures: set[tuple[str, str]] = set()
@@ -305,7 +307,7 @@ def build_compose_schema(app: Any) -> ComposeSchema:
         seen_service_names.add(service_name)
         ordered_services.append(service_cls)
 
-        for method_name, meta in getattr(service_cls, "__use_case_methods__", {}).items():
+        for method_name, meta in policy.visible_methods(service_cls).items():
             kind = meta.get("kind", "query")
             method = meta["method"]
             unwrapped = inspect.unwrap(method)
@@ -317,9 +319,6 @@ def build_compose_schema(app: Any) -> ComposeSchema:
                     f"Method '{method_name}' appears twice on service '{service_name}'."
                 )
             seen_method_signatures.add(signature_key)
-
-            if kind == "mutation" and not app.enable_mutation:
-                continue
 
             return_type = _get_return_type(func, service_cls, method_name)
             if return_type is None:

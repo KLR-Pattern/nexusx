@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from nexusx.use_case.exposure import ExposurePolicy
 from nexusx.use_case.introspector import ServiceIntrospector
 from nexusx.use_case.types import UseCaseAppConfig
 
@@ -44,6 +45,7 @@ class UseCaseResources:
         default=None
     )
     enable_mutation: bool = True
+    exposure: ExposurePolicy = field(default_factory=ExposurePolicy)
 
     @property
     def service_names(self) -> set[str]:
@@ -96,8 +98,9 @@ class UseCaseManager:
         for svc in services:
             service_map[svc.__name__] = svc
 
+        exposure = ExposurePolicy.from_config(config)
         # Create introspector for this app's services
-        introspector = ServiceIntrospector(services)
+        introspector = ServiceIntrospector(services, exposure)
 
         return UseCaseResources(
             name=name,
@@ -106,6 +109,7 @@ class UseCaseManager:
             services=service_map,
             context_extractor=config.context_extractor,
             enable_mutation=config.enable_mutation,
+            exposure=exposure,
         )
 
     def _register_app(self, resources: UseCaseResources) -> None:

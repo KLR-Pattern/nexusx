@@ -180,6 +180,27 @@ app.include_router(create_use_case_router(context_config))
 
 OpenAPI documentation is generated automatically — visit `/docs` to see the interactive API docs.
 
+### Hiding methods from selected surfaces
+
+`UseCaseAppConfig.exclude_methods` removes methods from every surface built with
+that config. Entries are `"ServiceName.method_name"` or `"ServiceName"` (whole
+service); malformed or unknown entries fail at config construction.
+
+```python
+rest_config = UseCaseAppConfig(name="project", services=[SprintService, TaskService])
+mcp_config = UseCaseAppConfig(
+    name="project",
+    services=[SprintService, TaskService],
+    exclude_methods=["TaskService.internal_audit"],
+)
+```
+
+Excluded methods disappear from FastAPI routes, JSON-RPC discovery/schema/calls,
+CLI commands, legacy `ServiceIntrospector` output, and the compose GraphQL MCP
+schema (including unreferenced DTO types); `compose_query` also rejects a direct
+call with `METHOD_EXCLUDED`. Because each surface factory takes its own config,
+the same method can remain on REST while being hidden from MCP.
+
 ## Recap
 
 - `UseCaseService` subclasses expose async methods with `@query` and `@mutation`

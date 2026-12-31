@@ -22,6 +22,7 @@ from nexusx.use_case.business import (
 )
 from nexusx.use_case.compose_schema import type_ref_to_sdl
 from nexusx.use_case.compose_type_mapper import ComposeTypeMapper
+from nexusx.use_case.exposure import ExposurePolicy
 
 # ──────────────────────────────────────────────────
 # SDL type name conversion
@@ -445,13 +446,20 @@ class ServiceIntrospector:
     - ``get_service()``: direct access to the service class
     """
 
-    def __init__(self, services: list[type[UseCaseService]]):
+    def __init__(
+        self,
+        services: list[type[UseCaseService]],
+        exposure: ExposurePolicy | None = None,
+    ):
         """Initialize with a list of UseCaseService subclasses.
 
         Args:
             services: Each must be a subclass of UseCaseService.
+            exposure: Optional exposure policy; defaults to exposing every
+                method (all mutations enabled, no exclusions).
         """
         self._services: dict[str, type[UseCaseService]] = {}
+        self._exposure = exposure or ExposurePolicy()
 
         for service in services:
             name = service.__name__
@@ -469,7 +477,7 @@ class ServiceIntrospector:
                 {
                     "name": name,
                     "description": _auto_summary(service_cls),
-                    "methods_count": len(getattr(service_cls, USE_CASE_METHODS_ATTR)),
+                    "methods_count": len(self._exposure.visible_methods(service_cls)),
                 }
             )
         return result
@@ -493,7 +501,7 @@ class ServiceIntrospector:
         all_dto_types: list[type[BaseModel]] = []
         visited: set[str] = set()
 
-        for method_name in getattr(service_cls, USE_CASE_METHODS_ATTR):
+        for method_name in self._exposure.visible_methods(service_cls):
             method_info = self._extract_method_info(service_cls, method_name)
             # Attach kind from __use_case_methods__ metadata
             method_meta = getattr(service_cls, USE_CASE_METHODS_ATTR).get(
