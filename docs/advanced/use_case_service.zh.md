@@ -104,6 +104,26 @@ mcp.run()  # stdio 模式
 
 3.0 移除了 2.x 的直接调用式 MCP 入口（`create_use_case_mcp_server`、`create_use_case_flat_server`）。完整 before/after 映射见 [`docs/migrations/3.0-use-case-graphql.md`](../migrations/3.0-use-case-graphql.md)。
 
+### 按入口隐藏方法
+
+`UseCaseAppConfig.exclude_methods` 会从使用该 config 的所有入口隐藏方法。条目为
+`"ServiceName.method_name"` 或 `"ServiceName"`（整个 service）；格式错误或不存在的
+条目会在构造 config 时报错。
+
+```python
+rest_config = UseCaseAppConfig(name="project", services=[SprintService, TaskService])
+mcp_config = UseCaseAppConfig(
+    name="project",
+    services=[SprintService, TaskService],
+    exclude_methods=["TaskService.internal_audit"],
+)
+```
+
+被隐藏的方法会从 FastAPI 路由、JSON-RPC 的发现/schema/调用、CLI 命令、旧版
+`ServiceIntrospector` 以及 compose GraphQL MCP schema（含不再被引用的 DTO 类型）中
+消失；`compose_query` 直接点名调用也会返回 `METHOD_EXCLUDED`。每个入口工厂各自接收
+config，因此同一方法可以保留在 REST 上、只从 MCP 隐藏。
+
 ## 回顾
 
 - `UseCaseService` 子类通过 `@query` 和 `@mutation` 暴露异步业务方法

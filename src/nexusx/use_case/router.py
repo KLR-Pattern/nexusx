@@ -13,8 +13,9 @@ from typing import Annotated, Any, get_args, get_origin, get_type_hints
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, create_model
 
-from nexusx.use_case.business import USE_CASE_METHODS_ATTR, UseCaseService, get_return_type
+from nexusx.use_case.business import UseCaseService, get_return_type
 from nexusx.use_case.context import FromContext, is_from_context_annotation, unwrap_from_context
+from nexusx.use_case.exposure import ExposurePolicy
 from nexusx.use_case.types import UseCaseAppConfig
 from nexusx.utils.naming import snake_case
 
@@ -266,6 +267,7 @@ def create_router(
         app.include_router(router)
     """
     router = APIRouter(dependencies=dependencies, **router_kwargs)
+    policy = ExposurePolicy.from_config(config)
 
     for service_cls in config.services:
         tag = service_cls.get_tag_name()
@@ -275,16 +277,11 @@ def create_router(
             else _service_to_url_segment(service_cls)
         )
 
-        methods = getattr(service_cls, USE_CASE_METHODS_ATTR, {})
+        methods = policy.visible_methods(service_cls)
         for method_name, meta in methods.items():
-            kind = meta.get("kind", "query") if isinstance(meta, dict) else "query"
             description = (
                 meta.get("description", "") if isinstance(meta, dict) else ""
             )
-
-            # Skip mutations when disabled
-            if not config.enable_mutation and kind == "mutation":
-                continue
 
             method = getattr(service_cls, method_name)
 

@@ -39,6 +39,7 @@ from nexusx.query_parser import FieldSelection, QueryParser, find_nested_alias
 from nexusx.use_case.business import UseCaseService
 from nexusx.use_case.compose_schema import ComposeSchema
 from nexusx.use_case.compose_type_mapper import is_from_context_annotation
+from nexusx.use_case.exposure import ExposurePolicy
 from nexusx.use_case.selection import build_subset_model
 from nexusx.use_case.types import UseCaseAppConfig
 from nexusx.utils.root_fields import (
@@ -290,8 +291,17 @@ async def _execute_operations(
     GraphQL's operation-level serial mutation semantics. Queries are
     unaffected by the abort flag.
     """
+    # Reuse the policy the schema was built under (computed once at
+    # startup) — fall back to building it for hand-constructed schemas.
+    # A fully hidden service behaves as if it were not configured at all,
+    # including the "Available" list in the not-found error.
+    policy = getattr(schema, "exposure", None) or ExposurePolicy.from_config(
+        app
+    )
     services_by_name: dict[str, type[UseCaseService]] = {
-        cls.__name__: cls for cls in app.services
+        cls.__name__: cls
+        for cls in app.services
+        if not policy.is_service_hidden(cls)
     }
 
     data: dict[str, Any] = {}
@@ -345,6 +355,11 @@ async def _execute_service_methods(
     """
     path_key = service_key or service_cls.__name__
     methods = getattr(service_cls, "__use_case_methods__", {})
+    # The schema carries the policy built at startup; the fallback covers
+    # hand-constructed schemas (parsed once per call in that case).
+    policy = getattr(schema, "exposure", None) or ExposurePolicy.from_config(
+        app
+    )
 
     # Bucket methods by kind so we can run queries concurrently and mutations serially.
     query_tasks: list[tuple[str, Awaitable[Any]]] = []
@@ -358,6 +373,12 @@ async def _execute_service_methods(
             raise _ComposeExecutionError(
                 f"Method '{service_cls.__name__}.{method_name}' not found.",
                 service_method=f"{service_cls.__name__}.{method_name}",
+            )
+        if policy.is_excluded(service_cls, method_name):
+            raise _ComposeExecutionError(
+                f"Method '{service_cls.__name__}.{method_name}' is excluded by app config.",
+                service_method=f"{service_cls.__name__}.{method_name}",
+                code="METHOD_EXCLUDED",
             )
         kind = meta.get("kind", "query")
         if kind == "mutation" and not app.enable_mutation:
