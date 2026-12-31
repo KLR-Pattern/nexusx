@@ -468,11 +468,17 @@ class ServiceIntrospector:
     def list_services(self) -> list[dict[str, Any]]:
         """Return lightweight service listing.
 
+        A service fully hidden by ``exclude_methods`` is absent — it behaves
+        as if it were not configured at all (same rule as the compose MCP's
+        directory and ``describe_compose_schema``).
+
         Returns:
             List of dicts with name, description, methods_count.
         """
         result = []
         for name, service_cls in self._services.items():
+            if self._exposure.is_service_hidden(service_cls):
+                continue
             result.append(
                 {
                     "name": name,

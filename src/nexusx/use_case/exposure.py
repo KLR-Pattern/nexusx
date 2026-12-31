@@ -98,6 +98,26 @@ class ExposurePolicy:
             or f"{service_name}.{method_name}" in self.excluded_methods
         )
 
+    def is_service_hidden(self, service_cls: type) -> bool:
+        """True when ``exclude_methods`` hides EVERY method of the service.
+
+        A fully hidden service should behave as if it were not configured at
+        all — absent from listings, instructions, and "available" error
+        messages. Only ``exclude_methods`` counts: ``enable_mutation`` is a
+        capability toggle (its per-method "mutation disabled" error is a
+        feature), not a hiding mechanism.
+        """
+        service_name = service_cls.__name__
+        if service_name in self.excluded_services:
+            return True
+        methods = getattr(service_cls, USE_CASE_METHODS_ATTR, {})
+        if not methods:
+            return False
+        return all(
+            f"{service_name}.{method_name}" in self.excluded_methods
+            for method_name in methods
+        )
+
     def exposes(self, service_cls: type, method_name: str) -> bool:
         """Return True when the method should be visible on a surface."""
         methods = getattr(service_cls, USE_CASE_METHODS_ATTR, {})

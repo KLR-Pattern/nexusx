@@ -291,8 +291,17 @@ async def _execute_operations(
     GraphQL's operation-level serial mutation semantics. Queries are
     unaffected by the abort flag.
     """
+    # Reuse the policy the schema was built under (computed once at
+    # startup) — fall back to building it for hand-constructed schemas.
+    # A fully hidden service behaves as if it were not configured at all,
+    # including the "Available" list in the not-found error.
+    policy = getattr(schema, "exposure", None) or ExposurePolicy.from_config(
+        app
+    )
     services_by_name: dict[str, type[UseCaseService]] = {
-        cls.__name__: cls for cls in app.services
+        cls.__name__: cls
+        for cls in app.services
+        if not policy.is_service_hidden(cls)
     }
 
     data: dict[str, Any] = {}
@@ -346,7 +355,11 @@ async def _execute_service_methods(
     """
     path_key = service_key or service_cls.__name__
     methods = getattr(service_cls, "__use_case_methods__", {})
-    policy = ExposurePolicy.from_config(app)
+    # The schema carries the policy built at startup; the fallback covers
+    # hand-constructed schemas (parsed once per call in that case).
+    policy = getattr(schema, "exposure", None) or ExposurePolicy.from_config(
+        app
+    )
 
     # Bucket methods by kind so we can run queries concurrently and mutations serially.
     query_tasks: list[tuple[str, Awaitable[Any]]] = []

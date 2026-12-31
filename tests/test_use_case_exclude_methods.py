@@ -64,6 +64,15 @@ class AuditService(UseCaseService):
         return "pong"
 
 
+class PurgeService(UseCaseService):
+    """Mutation-only service (enable_mutation toggle semantics)."""
+
+    @mutation
+    async def purge(cls) -> str:
+        """Purge cache."""
+        return "purged"
+
+
 def _config(**overrides) -> UseCaseAppConfig:
     values = {
         "name": "test",
@@ -314,3 +323,121 @@ class TestServiceIntrospector:
             "fetch_secret",
             "rotate_secret",
         ]
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Fully-excluded services behave as if not configured
+# ──────────────────────────────────────────────────────────────────────
+
+
+class TestFullyExcludedServiceVisibility:
+    """A service whose every method is excluded by ``exclude_methods`` must
+    not appear in any listing, directory, or "available" error message —
+    hiding by name is a weaker guarantee otherwise.
+
+    ``enable_mutation=False`` is a capability toggle, NOT a hiding mechanism:
+    a mutation-only service stays listed (its per-method "mutation disabled"
+    error is a feature). That distinction is pinned here.
+    """
+
+    def _hidden_config(self) -> UseCaseAppConfig:
+        return _config(exclude_methods=["AuditService"])
+
+    def test_schema_carries_the_exposure_policy(self) -> None:
+        from nexusx.use_case.exposure import ExposurePolicy
+
+        schema = build_compose_schema(self._hidden_config())
+        # Built once at startup; the executor reuses it instead of re-parsing.
+        assert isinstance(schema.exposure, ExposurePolicy)
+        assert schema.exposure.is_service_hidden(AuditService) is True
+        assert schema.exposure.is_service_hidden(UserService) is False
+
+    async def test_describe_compose_schema_omits_hidden_service(self) -> None:
+        from fastmcp import Client
+
+        from nexusx.use_case.compose_mcp_server import (
+            create_use_case_graphql_mcp_server,
+        )
+
+        server = create_use_case_graphql_mcp_server(apps=[self._hidden_config()])
+        async with Client(server) as client:
+            result = await client.call_tool("describe_compose_schema", {})
+        payload = json.loads(result.content[0].text)
+        names = [s["name"] for s in payload["data"]["services"]]
+        assert names == ["UserService"]
+
+    async def test_describe_compose_method_hidden_service_not_found(self) -> None:
+        from fastmcp import Client
+
+        from nexusx.use_case.compose_mcp_server import (
+            create_use_case_graphql_mcp_server,
+        )
+
+        server = create_use_case_graphql_mcp_server(apps=[self._hidden_config()])
+        async with Client(server) as client:
+            result = await client.call_tool(
+                "describe_compose_method",
+                {"service_name": "AuditService", "method_name": "ping"},
+            )
+        payload = json.loads(result.content[0].text)
+        assert payload["success"] is False
+        assert payload["error_type"] == "service_not_found"
+
+    async def test_instructions_count_only_visible_services(self) -> None:
+        from nexusx.use_case.compose_mcp_server import (
+            create_use_case_graphql_mcp_server,
+        )
+
+        server = create_use_case_graphql_mcp_server(apps=[self._hidden_config()])
+        assert "(1 service)" in (server.instructions or "")
+        assert "AuditService" not in (server.instructions or "")
+
+    async def test_compose_query_hidden_service_not_found_without_leak(
+        self,
+    ) -> None:
+        app = self._hidden_config()
+        schema = build_compose_schema(app)
+        result = await execute_compose_query(
+            app, schema, "{ AuditService { ping } }"
+        )
+        assert result["data"] is None
+        message = result["errors"][0]["message"]
+        assert "Service 'AuditService' not found" in message
+        # The "Available" list must not leak hidden service names.
+        assert "Available: ['UserService']" in message
+
+    def test_introspector_omits_hidden_service(self) -> None:
+        config = self._hidden_config()
+        introspector = ServiceIntrospector(
+            [UserService, AuditService],
+            ExposurePolicy.from_config(config),
+        )
+        names = [item["name"] for item in introspector.list_services()]
+        assert names == ["UserService"]
+
+    async def test_enable_mutation_false_keeps_mutation_only_service_listed(
+        self,
+    ) -> None:
+        from fastmcp import Client
+
+        from nexusx.use_case.compose_mcp_server import (
+            create_use_case_graphql_mcp_server,
+        )
+
+        config = _config(
+            exclude_methods=[
+                "UserService.fetch_secret",
+                "UserService.rotate_secret",
+            ],
+            services=[UserService, PurgeService],
+            enable_mutation=False,
+        )
+        # PurgeService has zero VISIBLE methods (its only method is a
+        # disabled mutation) but is not hidden by exclude_methods — it stays
+        # listed (capability toggle, not hiding).
+        server = create_use_case_graphql_mcp_server(apps=[config])
+        async with Client(server) as client:
+            result = await client.call_tool("describe_compose_schema", {})
+        payload = json.loads(result.content[0].text)
+        names = [s["name"] for s in payload["data"]["services"]]
+        assert "PurgeService" in names

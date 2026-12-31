@@ -201,18 +201,23 @@ class ComposeSchema:
       with transitive closure of the return type.
     """
 
-    __slots__ = ("_app_name", "_registry", "_has_mutation")
+    __slots__ = ("_app_name", "_registry", "_has_mutation", "_exposure")
 
     def __init__(
         self,
         app_name: str,
         registry: dict[str, TypeInfo],
         has_mutation: bool,
+        exposure: ExposurePolicy | None = None,
     ) -> None:
         self._app_name = app_name
         # Defensive copy so callers can't mutate us via the dict they passed in.
         self._registry: dict[str, TypeInfo] = dict(registry)
         self._has_mutation = has_mutation
+        # The policy the schema was built under — surfaces that pair this
+        # schema with the same config reuse it instead of re-parsing
+        # ``exclude_methods`` per request (built once at startup).
+        self._exposure = exposure
 
     @property
     def app_name(self) -> str:
@@ -227,6 +232,15 @@ class ComposeSchema:
     def has_mutation(self) -> bool:
         """True if the schema has a root Mutation type."""
         return self._has_mutation
+
+    @property
+    def exposure(self) -> ExposurePolicy | None:
+        """The ``ExposurePolicy`` this schema was built under (if any).
+
+        ``None`` when the schema was constructed directly; consumers fall
+        back to ``ExposurePolicy.from_config`` in that case.
+        """
+        return self._exposure
 
     def render_sdl(self) -> str:
         """Full SDL string covering the entire registry."""
@@ -431,6 +445,7 @@ def build_compose_schema(app: Any) -> ComposeSchema:
         app_name=app.name,
         registry=mapper._registry,
         has_mutation=bool(service_mutation_fields),
+        exposure=policy,
     )
 
 

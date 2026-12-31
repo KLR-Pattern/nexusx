@@ -38,12 +38,14 @@ from nexusx.mcp.types.errors import (
     create_error_response,
     create_success_response,
 )
+from nexusx.use_case.business import UseCaseService
 from nexusx.use_case.compose_executor import execute_compose_query
 from nexusx.use_case.compose_schema import (
     ComposeSchema,
     build_compose_schema,
     type_ref_to_sdl,
 )
+from nexusx.use_case.exposure import ExposurePolicy
 from nexusx.use_case.types import UseCaseAppConfig
 
 if TYPE_CHECKING:
@@ -136,6 +138,30 @@ def _service_label(count: int) -> str:
     return "service" if count == 1 else "services"
 
 
+def _entry_exposure(entry: _ComposeAppEntry) -> ExposurePolicy:
+    """The app's exposure policy — the schema carries it (built at startup).
+
+    Falls back to building it for hand-constructed schemas.
+    """
+    return entry.schema.exposure or ExposurePolicy.from_config(entry.config)
+
+
+def _visible_services(entry: _ComposeAppEntry) -> list[type[UseCaseService]]:
+    """Services that are not fully hidden by ``exclude_methods``.
+
+    A fully hidden service should behave as if it were not configured at all
+    — it must not appear in the app directory or ``describe_compose_schema``.
+    (``enable_mutation`` is a capability toggle, not a hiding mechanism: a
+    mutation-only service under ``enable_mutation=False`` stays listed.)
+    """
+    policy = _entry_exposure(entry)
+    return [
+        service_cls
+        for service_cls in entry.config.services
+        if not policy.is_service_hidden(service_cls)
+    ]
+
+
 def _build_app_directory(registry: dict[str, _ComposeAppEntry]) -> str:
     """Build the app directory published in MCP initialization instructions."""
     entries = list(registry.values())
@@ -144,7 +170,7 @@ def _build_app_directory(registry: dict[str, _ComposeAppEntry]) -> str:
     if len(entries) == 1:
         entry = entries[0]
         description = f" — {entry.config.description}" if entry.config.description else ""
-        count = len(entry.config.services)
+        count = len(_visible_services(entry))
         return (
             f"UseCase app: '{entry.config.name}'{description} "
             f"({count} {_service_label(count)}). "
@@ -157,7 +183,7 @@ def _build_app_directory(registry: dict[str, _ComposeAppEntry]) -> str:
     ]
     for entry in entries:
         description = f" — {entry.config.description}" if entry.config.description else ""
-        count = len(entry.config.services)
+        count = len(_visible_services(entry))
         lines.append(
             f"- {entry.config.name}{description} ({count} {_service_label(count)})"
         )
@@ -293,7 +319,8 @@ def _register_describe_compose_schema(
             return create_error_response(error[0], error[1])
 
         services_payload: list[dict[str, Any]] = []
-        for service_cls in entry.config.services:
+        # A fully hidden service behaves as if it were not configured at all.
+        for service_cls in _visible_services(entry):
             service_name = service_cls.__name__
             query_type = entry.schema.registry.get(f"{service_name}Query")
             mutation_type = entry.schema.registry.get(f"{service_name}Mutation")
@@ -354,7 +381,12 @@ def _register_describe_compose_method(
             return create_error_response(error[0], error[1])
 
         service_cls = next(
-            (s for s in entry.config.services if s.__name__ == service_name),
+            (
+                s
+                for s in entry.config.services
+                if s.__name__ == service_name
+                and not _entry_exposure(entry).is_service_hidden(s)
+            ),
             None,
         )
         if service_cls is None:

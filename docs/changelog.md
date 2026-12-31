@@ -10,6 +10,16 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 > Pre-3.0 history is not included here. See `git log` and the historical tags for changes before 3.0.0.
 
+## 7.4
+
+### 7.4.0 (unreleased) — exclude_methods 按 surface 隐藏方法
+
+> **minor** —— 新公共配置面（`UseCaseAppConfig.exclude_methods`）。
+
+- feat:
+  - **`UseCaseAppConfig.exclude_methods` 按 surface 隐藏方法**：条目为 `"ServiceName"`（整个 service）或 `"ServiceName.method_name"`（单个方法）；构造期对照 `services` 校验，未知 service/method 直接 `ValidationError`（fail-fast）。过滤统一作用于 FastAPI router、JSON-RPC、CLI、legacy `ServiceIntrospector`、compose GraphQL MCP 的 schema（被排除方法与仅被其引用的 DTO 类型从 `describe_compose_schema` / `describe_compose_method` / `render_sdl` 消失）与执行器（直接点名返回 `METHOD_EXCLUDED`，防绕过）。每个入口工厂各收一份 config——同一方法可留在 REST、只从 MCP 隐藏。新增共享模块 `use_case/exposure.py`（`parse_exclude_methods` + `ExposurePolicy`，收敛 `enable_mutation` 判定）。
+  - **被完全排除的 service 表现为「未配置」**：不出现在 MCP app directory（instructions）、`describe_compose_schema`、introspector 列表与执行器 "Available" 名单（直接点名返回 `service_not_found`，不泄漏隐藏名）。`enable_mutation=False` 保持能力开关语义——mutation-only service 仍被列出（`is_service_hidden` 只认 exclude_methods）。compose schema 携带构建时的 `ExposurePolicy`，执行器复用而非每查询重解析。
+
 ## 7.3
 
 ### 7.3.0 (2026-12-30) — pydantic-resolve 6.5 借鉴批次：__typename / DTO 面 / 嵌套 list / 内省 AST
