@@ -1,5 +1,5 @@
 ---
-description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.3.0."
+description: "Release-by-release changelog for nexusx, following semver — major for breaking changes, minor for new features, patch for bug fixes. Most recent: 7.4.0."
 ---
 
 # Changelog
@@ -12,7 +12,7 @@ description: "Release-by-release changelog for nexusx, following semver — majo
 
 ## 7.4
 
-### 7.4.0 (unreleased) — exclude_methods 按 surface 隐藏方法
+### 7.4.0 (2026-12-31) — exclude_methods 按 surface 隐藏方法
 
 > **minor** —— 新公共配置面（`UseCaseAppConfig.exclude_methods`）。
 
